@@ -263,6 +263,7 @@ ul.list{list-style:none;margin:0;padding:0;background:var(--card);border-radius:
     <div class="msg" id="lockMsg"></div>
     <div class="dots" id="dots"><i></i><i></i><i></i><i></i></div>
     <div class="pad" id="pad"></div>
+    <button class="btn hide" id="bioBtn" style="margin-top:16px">Use fingerprint / phone lock</button>
   </div>
 </div>
 
@@ -373,10 +374,11 @@ function renderHistory() {
   $('#histList').innerHTML = html;
 }
 function renderSettings() {
-  $('#pinInfo').textContent = S.pin ? 'PIN is on. The app locks when you open it and after a minute away.' : 'Off. Anyone who picks up your phone could open the app.';
-  $('#pinBtns').innerHTML = S.pin
+  $('#pinInfo').textContent = S.pin ? (S.bio ? 'On: fingerprint or phone lock, with your PIN as backup. The app locks when you open it and after a minute away.' : 'PIN is on. The app locks when you open it and after a minute away.') : 'Off. Anyone who picks up your phone could open the app.';
+  $('#pinBtns').innerHTML = (S.pin
     ? '<button class="btn" data-act="pin">Change PIN</button><button class="btn warn" data-act="pinoff">Turn off</button>'
-    : '<button class="btn pri" data-act="pin">Set PIN</button>';
+    : '<button class="btn pri" data-act="pin">Set PIN</button>')
+    + (bioAvail ? (S.bio ? '<button class="btn" data-act="biooff">Stop using fingerprint</button>' : '<button class="btn pri" data-act="bio">Use fingerprint / phone lock</button>') : '');
   $('#backupInfo').textContent = S.lastBackup
     ? 'Your numbers live only on this phone. Last backup: ' + new Date(S.lastBackup).toLocaleDateString('en-GB', {day:'numeric', month:'short', year:'numeric'}) + '.'
     : 'Your numbers live only on this phone. You have not saved a backup yet.';
@@ -532,7 +534,13 @@ async function act(a) {
     if (p1 !== p2) return toast('PINs did not match');
     S.pin = await hash(p1); save(); renderAll(); toast('PIN set');
   }
-  if (a === 'pinoff') { if (await verifyPin('Enter PIN to turn off')) { S.pin = null; S.dismissPin = true; save(); renderAll(); toast('PIN turned off'); } }
+  if (a === 'bio') {
+    if (!S.pin) { await act('pin'); if (!S.pin) return; toast('PIN set. Now confirming your fingerprint…'); }
+    try { S.bio = await bioEnable(); save(); renderAll(); toast('Fingerprint unlock is on'); }
+    catch (e) { toast('Could not set up fingerprint on this phone'); }
+  }
+  if (a === 'biooff') { S.bio = null; save(); renderAll(); toast('Fingerprint unlock is off'); }
+  if (a === 'pinoff') { if (await verifyPin('Enter PIN to turn off')) { S.pin = null; S.bio = null; S.dismissPin = true; save(); renderAll(); toast('PIN turned off'); } }
 }
 
 /* ---------- PIN ---------- */
@@ -549,6 +557,8 @@ function pinPrompt(titleText, opt = {}) {
     pinBuf = ''; drawDots(); pinResolve = res;
     $('#lockTitle').textContent = titleText; $('#lockMsg').textContent = opt.error || '';
     $('#pinCancel').style.visibility = opt.cancel ? 'visible' : 'hidden';
+    $('#bioBtn').classList.toggle('hide', !opt.bio);
+    if (opt.bio && !opt.error) setTimeout(tryBio, 350);
     $('#lock').classList.add('on');
     if (opt.error) { const d = $('#dots'); d.classList.remove('shake'); void d.offsetWidth; d.classList.add('shake'); }
   });
@@ -564,10 +574,37 @@ $('#pad').addEventListener('click', e => {
 async function verifyPin(t, cancel = true) {
   let err = '';
   for (;;) {
-    const p = await pinPrompt(t, {cancel, error: err}); if (p === null) return false;
+    const p = await pinPrompt(t, {cancel, error: err, bio: !!S.bio}); if (p === null) return false;
+    if (p === '__bio__') return true;
     if (await hash(p) === S.pin) return true; err = 'Wrong PIN, try again';
   }
 }
+/* ---------- fingerprint / phone lock (WebAuthn, local only) ---------- */
+const b64 = buf => btoa(String.fromCharCode(...new Uint8Array(buf)));
+const unb64 = x => Uint8Array.from(atob(x), c => c.charCodeAt(0));
+let bioAvail = false;
+(async () => { try { bioAvail = !!(window.PublicKeyCredential && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()); } catch (e) {} renderSettings(); })();
+async function bioEnable() {
+  const cred = await navigator.credentials.create({publicKey: {
+    challenge: crypto.getRandomValues(new Uint8Array(32)), rp: {name: 'Maaser'},
+    user: {id: crypto.getRandomValues(new Uint8Array(16)), name: 'maaser', displayName: 'Maaser'},
+    pubKeyCredParams: [{type: 'public-key', alg: -7}, {type: 'public-key', alg: -257}],
+    authenticatorSelection: {authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'discouraged'}, timeout: 60000}});
+  return b64(cred.rawId);
+}
+async function bioAuth() {
+  try {
+    await navigator.credentials.get({publicKey: {challenge: crypto.getRandomValues(new Uint8Array(32)),
+      allowCredentials: [{type: 'public-key', id: unb64(S.bio)}], userVerification: 'required', timeout: 60000}});
+    return true;
+  } catch (e) { return false; }
+}
+async function tryBio() {
+  if (!pinResolve || !S.bio) return;
+  const ok = await bioAuth();
+  if (ok && pinResolve) { const r = pinResolve; pinResolve = null; $('#lock').classList.remove('on'); r('__bio__'); }
+}
+$('#bioBtn').onclick = tryBio;
 let unlocking = false;
 async function lockNow() { if (!S.pin || unlocking) return; unlocking = true; await verifyPin('Enter PIN', false); unlocking = false; }
 let hiddenAt = 0;
