@@ -776,14 +776,18 @@ function goalsHTML(c) {
   if (!G.length) return '<ul class="list" style="margin-top:12px"><li class="empty">No goals yet. Tap + to add one and choose which buckets fund it.</li></ul>';
   const bm = bucketMap();
   return '<ul class="list" style="margin-top:12px">' + G.map((g, n) => {
-    const f = fundCalc(g.target, g.date, g.alloc, bm), pct = g.target > 0 ? Math.min(100, f.funded / g.target * 100) : 0;
-    const status = f.left > 0 ? fmt(f.left) + ' still needed' : f.left < 0 ? fmt(-f.left) + ' over' : 'Fully funded';
+    const f = fundCalc(g.target, g.date, g.alloc, bm), fut = !!g.date;
+    const have = fut ? f.proj : f.funded, diff = have - g.target, pct = g.target > 0 ? Math.min(100, have / g.target * 100) : 0;
+    const status = diff > 0 ? fmt(diff) + ' ahead' : diff === 0 ? 'Met' : fmt(-diff) + ' short';
+    const factor = f.funded > 0 ? f.proj / f.funded : 1;
     return `<li class="row goal" data-gl="${g.id}" style="--i:${n}"><div class="rt">
       <div class="rn"><span>${esc(g.name)}</span>${g.date ? `<span class="due">by ${fmtDate(g.date)}</span>` : ''}</div>
       <div class="bar"><i style="width:${pct}%"></i></div>
-      <div class="rs">${fmt(f.funded)} of ${fmt(g.target)} · ${status}</div>
-      ${f.funded > 0 ? `<div class="rs">${fmt(f.liq)} unlocked · ${fmt(f.lck)} locked</div>` : ''}
-      ${g.date && f.funded > 0 ? `<div class="rs proj">Projected by ${fmtDate(g.date)}: <b>${fmt(f.proj)}</b> · <span class="${f.proj >= g.target ? 'okc' : 'wrc'}">${f.proj >= g.target ? fmt(f.proj - g.target) + ' ahead' : fmt(g.target - f.proj) + ' short'}</span></div>${f.hasRet ? '' : '<div class="rs">Add returns to your buckets to project growth</div>'}` : ''}
+      <div class="rs">${fmt(have)} ${fut ? 'projected' : 'funded'} of ${fmt(g.target)} · <span class="${diff >= 0 ? 'okc' : 'wrc'}">${status}</span></div>
+      ${f.funded > 0 ? `<div class="rs">${fut ? 'Funded today ' + fmt(f.funded) + ' (' : '('}${fmt(f.liq)} unlocked · ${fmt(f.lck)} locked)</div>` : ''}
+      ${fut && diff < 0 ? `<div class="rs">Add about ${fmt(-diff / factor)} today to reach it</div>` : ''}
+      ${fut && f.funded > 0 && !f.hasRet ? '<div class="rs">Add returns to your buckets to project growth</div>' : ''}
+      ${!fut ? '<div class="rs">Add a date to project growth</div>' : ''}
       ${f.warn.map(w => `<div class="wr">${esc(w)}</div>`).join('')}</div></li>`;
   }).join('') + '</ul>';
 }
@@ -871,7 +875,7 @@ function openGoal(id) {
   openModal(`
     <h3>${g ? 'Edit goal' : 'New goal'}</h3>
     <div class="fld" style="margin-top:0"><label>Goal name</label><input id="glName" autocomplete="off" placeholder="e.g. New roof" value="${g ? esc(g.name) : ''}"></div>
-    <div class="two"><div class="fld"><label>Target (₪)</label><input id="glTarget" inputmode="decimal" placeholder="0.00" value="${g ? fromC(g.target) : ''}"></div>
+    <div class="two"><div class="fld"><label>Target (₪, value at the date)</label><input id="glTarget" inputmode="decimal" placeholder="0.00" value="${g ? fromC(g.target) : ''}"></div>
     <div class="fld"><label>Target date (optional)</label><input type="date" id="glDate" value="${g ? g.date || '' : ''}"></div></div>
     <div class="subh" style="margin-top:22px"><span>Funded from</span></div>
     <div id="glAllocs"></div>
@@ -906,8 +910,11 @@ function drawAllocs() {
   const m = $('#glAllocs');
   m.onclick = e => { const row = e.target.closest('.alloc'); if (!row) return; const i = +row.dataset.i;
     if (e.target.closest('[data-rm]')) { GD.alloc.splice(i, 1); drawAllocs(); }
-    if (e.target.closest('[data-fill]')) { const need = Math.max(0, gdTarget() - GD.alloc.reduce((t, x, k) => t + (k !== i ? (parseAmt(x.amt) || 0) : 0), 0));
-      const av = Math.max(0, availFor(GD.alloc[i].bucket, i)); GD.alloc[i].amt = fromC(gdTarget() > 0 ? Math.min(av, need) : av); drawAllocs(); } };
+    if (e.target.closest('[data-fill]')) {
+      const bid = GD.alloc[i].bucket, bm = bucketMap(), date = $('#glDate').value, tg = gdTarget();
+      const got = GD.alloc.reduce((t, x, k) => k === i ? t : t + (parseAmt(x.amt) || 0) * (bm[x.bucket] ? growth(bm[x.bucket], date).factor : 1), 0);
+      const fac = bm[bid] ? growth(bm[bid], date).factor : 1, av = Math.max(0, availFor(bid, i));
+      GD.alloc[i].amt = fromC(tg > 0 ? Math.min(av, Math.round(Math.max(0, tg - got) / fac)) : av); drawAllocs(); } };
   m.oninput = e => { const row = e.target.closest('.alloc'); if (!row || !e.target.matches('[data-amt]')) return; GD.alloc[+row.dataset.i].amt = e.target.value; drawHints(); drawSum(); };
   m.onchange = e => { const row = e.target.closest('.alloc'); if (!row || !e.target.matches('[data-sel]')) return; GD.alloc[+row.dataset.i].bucket = e.target.value; drawHints(); drawSum(); };
   drawHints(); drawSum();
@@ -918,12 +925,20 @@ function drawHints() {
 }
 function drawSum() {
   const bm = bucketMap(), allocs = GD.alloc.map(a => ({bucket: a.bucket, amt: parseAmt(a.amt) || 0}));
-  const f = fundCalc(gdTarget(), $('#glDate').value, allocs, bm);
-  const status = f.left > 0 ? `${fmt(f.left)} still needed` : f.left < 0 ? `${fmt(-f.left)} over target` : 'fully funded';
-  const date = $('#glDate').value, tg = gdTarget();
-  const pj = !date ? '<div class="note" style="margin-top:8px">Add a target date to see a projection.</div>'
-    : `<div style="margin-top:8px">Projected by ${fmtDate(date)}: <b>${fmt(f.proj)}</b> after ${fmt(f.taxAmt)} tax<br><span class="${f.proj >= tg ? 'okc' : 'wrc'}">${f.proj >= tg ? fmt(f.proj - tg) + ' ahead of target' : fmt(tg - f.proj) + ' short of target'}</span>${f.hasRet ? '' : '<div class="note">No returns set on these buckets yet.</div>'}</div>`;
-  $('#glSum').innerHTML = `Funded <b>${fmt(f.funded)}</b> of <b>${fmt(tg)}</b> · ${status}<br><span class="note">${fmt(f.liq)} unlocked · ${fmt(f.lck)} locked</span>${pj}${f.warn.map(w => `<div class="wr">${esc(w)}</div>`).join('')}`;
+  const date = $('#glDate').value, tg = gdTarget(), f = fundCalc(tg, date, allocs, bm);
+  const warns = f.warn.map(w => `<div class="wr">${esc(w)}</div>`).join('');
+  const split = `${fmt(f.liq)} unlocked · ${fmt(f.lck)} locked`;
+  if (!date) {
+    const st = f.left > 0 ? `${fmt(f.left)} still needed` : f.left < 0 ? `${fmt(-f.left)} over target` : 'fully funded';
+    $('#glSum').innerHTML = `Funded <b>${fmt(f.funded)}</b> of <b>${fmt(tg)}</b> · ${st}<br><span class="note">${split}</span><div class="note" style="margin-top:8px">Add a target date to project growth. The target is the amount you want by then, in future shekels.</div>${warns}`;
+    return;
+  }
+  const diff = f.proj - tg, factor = f.funded > 0 ? f.proj / f.funded : 1;
+  const st = diff > 0 ? fmt(diff) + ' ahead' : diff === 0 ? 'met' : fmt(-diff) + ' short';
+  $('#glSum').innerHTML = `Projected <b>${fmt(f.proj)}</b> by ${fmtDate(date)} of <b>${fmt(tg)}</b> · <span class="${diff >= 0 ? 'okc' : 'wrc'}">${st}</span>
+    <br><span class="note">Funded today ${fmt(f.funded)} (${split}) · after ${fmt(f.taxAmt)} tax</span>
+    ${diff < 0 ? `<div style="margin-top:6px">Add about <b>${fmt(-diff / factor)}</b> today to reach it</div>` : ''}
+    ${f.hasRet || !f.funded ? '' : '<div class="note">No returns set on these buckets yet.</div>'}${warns}`;
 }
 function saveGoal() {
   const name = $('#glName').value.trim(); if (!name) { $('#glName').focus(); return shake($('#glName')); }
