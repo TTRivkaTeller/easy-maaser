@@ -420,10 +420,10 @@ function openSheet(entry) {
 function closeSheet() { $('#backdrop').classList.remove('on'); document.activeElement.blur(); }
 $('#fab').onclick = () => openSheet();
 $('#backdrop').addEventListener('click', e => { if (e.target.id === 'backdrop') closeSheet(); });
-$('#seg').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; D.ui = b.dataset.t; D.name = ''; $('#name').value = ''; syncSheet(); });
+$('#seg').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; D.ui = b.dataset.t; D.name = ''; $('#name').value = ''; if (D.auto) setAmount(0); syncSheet(); });
 $('#subSeg').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; D.sub = b.dataset.s; syncSheet(); });
 $('#name').addEventListener('input', () => { D.name = $('#name').value; markChips(); });
-$('#amount').addEventListener('input', () => { D.amount = $('#amount').value; });
+$('#amount').addEventListener('input', () => { D.amount = $('#amount').value; D.auto = false; });
 $('#date').addEventListener('input', () => { D.date = $('#date').value; });
 
 function syncSheet() {
@@ -453,10 +453,14 @@ function buildChips() {
   $('#chips').innerHTML = nameStats(g).slice(0, 14).map(n => `<button class="chip" data-n="${esc(n)}">${esc(n)}</button>`).join('');
 }
 function markChips() { $$('#chips .chip').forEach(c => c.classList.toggle('on', c.dataset.n.toLowerCase() === D.name.trim().toLowerCase())); }
+function setAmount(c, auto) { D.amount = c ? (c/100).toFixed(2) : ''; $('#amount').value = D.amount; D.auto = !!auto && !!c; }
 $('#chips').addEventListener('click', e => {
   const c = e.target.closest('.chip'); if (!c) return;
+  const same = D.name.trim().toLowerCase() === c.dataset.n.toLowerCase();
+  const mayFill = D.amount === '' || D.auto;   // never overwrite an amount you typed yourself
+  if (same) { D.name = ''; $('#name').value = ''; if (D.auto) setAmount(0); markChips(); return; }   // tap again to deselect
   D.name = c.dataset.n; $('#name').value = D.name; markChips();
-  if (!parseAmt(D.amount) || D.amount === '') { const a = lastAmt(group(), D.name); if (a) { D.amount = (a/100).toFixed(2); $('#amount').value = D.amount; } }
+  if (mayFill) setAmount(lastAmt(group(), D.name), true);
 });
 
 let undoSnap = null;
