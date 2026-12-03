@@ -240,7 +240,8 @@ ul.list{list-style:none;margin:0;padding:0;background:var(--card);border-radius:
   </section>
 
   <section id="v-history" class="view">
-    <div class="top"><div class="brand">Maaser history</div><div class="today" id="histCount"></div></div>
+    <div class="top"><div class="brand">History</div><div class="today" id="histCount"></div></div>
+    <div class="seg" id="histSeg" style="margin-bottom:12px"><button data-h="maaser">Maaser</button><button data-h="savings">Savings</button></div>
     <input class="search" id="search" placeholder="Search name, amount, date…" autocomplete="off">
     <div id="histList"></div>
   </section>
@@ -424,8 +425,29 @@ function renderHome() {
   else if (days > 3 && (!S.lastBackup || (Date.now() - S.lastBackup) / 864e5 > 30)) n = `<div class="card nudge"><span>${S.lastBackup ? 'It has been a while since your last backup.' : 'You have not saved a backup yet.'}</span><button data-act="backup">Back up</button></div>`;
   $('#nudge').innerHTML = n;
 }
+let histView = 'maaser';
+function renderSavingsHistory(q) {
+  let rows = [];
+  S.sv.buckets.forEach(b => (b.log || []).forEach((l, i) => rows.push({b, l, i})));
+  rows.sort((a, b) => b.l.date.localeCompare(a.l.date) || b.l.ts - a.l.ts);
+  if (q) rows = rows.filter(r => (r.b.name + ' ' + r.b.type + ' ' + fmtDate(r.l.date) + ' ' + r.l.date + ' ' + (Math.abs(r.l.delta) / 100).toFixed(2)).toLowerCase().includes(q));
+  $('#histCount').textContent = rows.length + (rows.length === 1 ? ' change' : ' changes');
+  if (!rows.length) { $('#histList').innerHTML = '<ul class="list"><li class="empty">' + (q ? 'Nothing found.' : 'No savings changes yet. Balance changes you make in Savings appear here.') + '</li></ul>'; return; }
+  let html = '', cur = '', buf = [], idx = 0;
+  const flush = () => { if (buf.length) html += `<div class="mon">${cur}</div><ul class="list">${buf.join('')}</ul>`; buf = []; };
+  for (const {b, l, i} of rows) {
+    const m = monthLabel(l.date); if (m !== cur) { flush(); cur = m; }
+    const label = i === 0 ? 'Opened' : l.delta >= 0 ? 'Added' : 'Withdrawn';
+    buf.push(`<li class="row" data-bk="${b.id}" style="--i:${Math.min(idx++, 12)}"><div class="ic ${l.delta >= 0 ? 'down' : 'neu'}">${i === 0 ? '＋' : l.delta >= 0 ? '+' : '−'}</div>
+      <div class="rt"><div class="rn">${esc(b.name)}</div><div class="rs">${fmtDate(l.date)} · ${label} · ${b.locked ? 'Locked' : 'Liquid'}</div></div>
+      <div class="rrr"><div class="ra">${l.delta >= 0 ? '+' : '−'}${fmt(l.delta)}</div><div class="rs2">now ${fmt(l.bal)}</div></div></li>`);
+  }
+  flush(); $('#histList').innerHTML = html;
+}
 function renderHistory() {
+  $$('#histSeg button').forEach(b => b.classList.toggle('on', b.dataset.h === histView));
   const q = $('#search').value.trim().toLowerCase();
+  if (histView === 'savings') return renderSavingsHistory(q);
   let list = sorted();
   if (q) list = list.filter(e => (title(e) + ' ' + TYPES[e.type].label + ' ' + fmtDate(e.date) + ' ' + e.date + ' ' + (e.amt/100).toFixed(2)).toLowerCase().includes(q));
   $('#histCount').textContent = list.length + (list.length === 1 ? ' entry' : ' entries');
@@ -468,6 +490,7 @@ document.addEventListener('click', e => {
   const a = e.target.closest('[data-act]'); if (a) return act(a.dataset.act);
 });
 $('#search').addEventListener('input', renderHistory);
+$('#histSeg').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; histView = b.dataset.h; renderHistory(); });
 
 /* ---------- sheet ---------- */
 let D = null; // draft
