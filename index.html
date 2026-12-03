@@ -187,6 +187,11 @@ ul.list{list-style:none;margin:0;padding:0;background:var(--card);border-radius:
 .pv{text-align:center;font-size:14px;color:var(--mute);min-height:20px}
 .okc{color:var(--sage);font-weight:650}.wrc{color:var(--clay);font-weight:650}
 .proj{margin-top:2px}
+.mv{display:flex;flex-direction:column;gap:6px;flex:none;margin-left:4px}
+.mv button{width:38px;height:32px;border-radius:11px;background:var(--stone);color:var(--ink);font-size:14px;transition:transform .15s}
+.mv button:active{transform:scale(.9)}.mv button:disabled{opacity:.3}
+.row.flash{animation:flashrow .9s var(--ease)}
+@keyframes flashrow{0%{background:var(--sage-soft)}100%{background:transparent}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -355,7 +360,8 @@ function seed() {
   return { v: 1, created: todayISO(), openingOwed: 0, openingPot: 0, lastBackup: null, pin: null, dismissPin: false, entries: [] };
 }
 let S = load();
-function normalize() { S.ui = S.ui || {}; S.sv = S.sv || {}; S.sv.buckets = S.sv.buckets || []; S.sv.goals = S.sv.goals || []; }
+function normalize() { S.ui = S.ui || {}; S.sv = S.sv || {}; S.sv.buckets = S.sv.buckets || []; S.sv.goals = S.sv.goals || [];
+  if (!S.ui.goalsOrdered) { S.sv.goals.sort((a, b) => (a.date || '9999').localeCompare(b.date || '9999')); S.ui.goalsOrdered = true; } }
 normalize();
 function load() {
   try { const raw = localStorage.getItem(KEY); if (raw) return JSON.parse(raw); } catch (e) {}
@@ -476,6 +482,7 @@ const renderAll = () => { renderHome(); renderHistory(); renderSettings(); rende
 
 /* ---------- nav ---------- */
 function go(name) {
+  reorder = false;
   if (S.ui.tab !== name) { S.ui.tab = name; save(); }
   $$('.view').forEach(v => v.classList.toggle('on', v.id === 'v-' + name));
   $$('.tab').forEach(t => t.classList.toggle('on', t.dataset.go === name));
@@ -487,6 +494,8 @@ function go(name) {
 }
 document.addEventListener('click', e => {
   const g = e.target.closest('[data-go]'); if (g) return go(g.dataset.go);
+  const mvb = e.target.closest('[data-mv]'); if (mvb) return moveGoal(mvb.dataset.gid, mvb.dataset.mv);
+  const a2 = e.target.closest('[data-a2]'); if (a2) return goalsAct(a2.dataset.a2);
   const bk = e.target.closest('[data-bk]'); if (bk) return openBucket(bk.dataset.bk);
   const gl = e.target.closest('[data-gl]'); if (gl) return openGoal(gl.dataset.gl);
   const r = e.target.closest('.row[data-id]'); if (r) return openSheet(S.entries.find(x => x.id === r.dataset.id));
@@ -782,16 +791,31 @@ function bucketsHTML(c) {
     return `<div class="subh"><span>${title}</span><span>${fmt(g.reduce((t, i) => t + i.b.bal, 0))}</span></div><ul class="list">${g.map((i, n) => bucketRow(i, n)).join('')}</ul>`; };
   return grp('Liquid', i => !i.b.locked) + grp('Locked', i => i.b.locked);
 }
+let reorder = false;
+function goalsAct(a) {
+  if (a === 'reorder') reorder = true;
+  if (a === 'done') reorder = false;
+  if (a === 'bydate') { S.sv.goals.sort((x, y) => (x.date || '9999').localeCompare(y.date || '9999')); save(); toast('Sorted by date'); }
+  renderSavings();
+}
+function moveGoal(id, dir) {
+  const G = S.sv.goals, i = G.findIndex(g => g.id === id), j = dir === 'up' ? i - 1 : i + 1;
+  if (i < 0 || j < 0 || j >= G.length) return;
+  [G[i], G[j]] = [G[j], G[i]]; save(); renderSavings();
+  const el = $(`#svList [data-rid="${id}"]`); if (el) { el.classList.add('flash'); el.scrollIntoView({block: 'nearest', behavior: 'smooth'}); }
+}
 function goalsHTML(c) {
-  const G = [...S.sv.goals].sort((a, b) => (a.date || '9999').localeCompare(b.date || '9999'));
+  const G = S.sv.goals;
   if (!G.length) return '<ul class="list" style="margin-top:12px"><li class="empty">No goals yet. Tap + to add one and choose which buckets fund it.</li></ul>';
   const bm = bucketMap();
-  return '<ul class="list" style="margin-top:12px">' + G.map((g, n) => {
+  const bar = `<div class="btns" style="margin:12px 2px 0;justify-content:flex-end;align-items:center">${reorder ? '<span class="note" style="flex:1;padding-left:4px">Use the arrows to move goals</span><button class="btn pri" data-a2="done">Done</button>' : '<button class="btn" data-a2="reorder">Reorder</button><button class="btn" data-a2="bydate">Sort by date</button>'}</div>`;
+  return bar + '<ul class="list" style="margin-top:12px">' + G.map((g, n) => {
     const f = fundCalc(g.target, g.date, g.alloc, bm), fut = !!g.date;
     const have = fut ? f.proj : f.funded, diff = have - g.target, pct = g.target > 0 ? Math.min(100, have / g.target * 100) : 0;
     const status = diff > 0 ? fmt(diff) + ' ahead' : diff === 0 ? 'Met' : fmt(-diff) + ' short';
     const factor = f.funded > 0 ? f.proj / f.funded : 1;
-    return `<li class="row goal" data-gl="${g.id}" style="--i:${n}"><div class="rt">
+    const mv = reorder ? `<div class="mv"><button data-mv="up" data-gid="${g.id}" ${n === 0 ? 'disabled' : ''} aria-label="Move up">▲</button><button data-mv="down" data-gid="${g.id}" ${n === G.length - 1 ? 'disabled' : ''} aria-label="Move down">▼</button></div>` : '';
+    return `<li class="row goal" data-rid="${g.id}" ${reorder ? '' : `data-gl="${g.id}"`} style="--i:${n}"><div class="rt">
       <div class="rn"><span>${esc(g.name)}</span>${g.date ? `<span class="due">by ${fmtDate(g.date)}</span>` : ''}</div>
       <div class="bar"><i style="width:${pct}%"></i></div>
       <div class="rs">${fmt(have)} ${fut ? 'projected' : 'funded'} of ${fmt(g.target)} · <span class="${diff >= 0 ? 'okc' : 'wrc'}">${status}</span></div>
@@ -799,10 +823,10 @@ function goalsHTML(c) {
       ${fut && diff < 0 ? `<div class="rs">Add about ${fmt(-diff / factor)} today to reach it</div>` : ''}
       ${fut && f.funded > 0 && !f.hasRet ? '<div class="rs">Add returns to your buckets to project growth</div>' : ''}
       ${!fut ? '<div class="rs">Add a date to project growth</div>' : ''}
-      ${f.warn.map(w => `<div class="wr">${esc(w)}</div>`).join('')}</div></li>`;
+      ${f.warn.map(w => `<div class="wr">${esc(w)}</div>`).join('')}</div>${mv}</li>`;
   }).join('') + '</ul>';
 }
-$('#svSeg').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; svView = b.dataset.v; S.ui.sv = svView; save(); renderSavings(); });
+$('#svSeg').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; svView = b.dataset.v; S.ui.sv = svView; reorder = false; save(); renderSavings(); });
 
 /* modal helpers */
 function openModal(html) { $('#mSheet').innerHTML = '<div class="grab"></div>' + html; $('#mBackdrop').classList.add('on'); $('#mSheet').scrollTop = 0; ovOpen(); }
