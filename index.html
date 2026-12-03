@@ -357,7 +357,6 @@ function renderHome() {
   const days = (Date.now() - new Date(S.created + 'T12:00:00')) / 864e5;
   const fresh = !S.entries.length && !S.openingOwed && !S.openingPot;
   if (fresh) n = `<div class="card nudge"><span>Fresh start. Restore your starting backup, or enter opening balances.</span><button data-go="settings">Settings</button></div>`;
-  else if (!S.pin && !S.dismissPin) n = `<div class="card nudge"><span>Lock the app with a PIN so only you can open it.</span><button data-act="pin">Set PIN</button></div>`;
   else if (days > 3 && (!S.lastBackup || (Date.now() - S.lastBackup) / 864e5 > 30)) n = `<div class="card nudge"><span>${S.lastBackup ? 'It has been a while since your last backup.' : 'You have not saved a backup yet.'}</span><button data-act="backup">Back up</button></div>`;
   $('#nudge').innerHTML = n;
 }
