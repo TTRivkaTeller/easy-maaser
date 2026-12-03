@@ -37,7 +37,7 @@ button{border:0;background:none;cursor:pointer}
   display:none}
 .view.on{display:block;animation:viewIn .45s var(--ease) both}
 @keyframes viewIn{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
-.top{display:flex;justify-content:space-between;align-items:baseline;margin:4px 4px 16px}
+.top{display:flex;justify-content:space-between;align-items:center;min-height:38px;margin:0 0 18px}
 .brand{font-weight:680;font-size:21px;letter-spacing:-.02em;display:flex;align-items:center;gap:10px}
 .brand svg{width:32px;height:32px;border-radius:10px;box-shadow:0 3px 10px rgba(47,138,116,.3)}
 .today{color:var(--mute);font-size:14px}
@@ -191,7 +191,7 @@ ul.list{list-style:none;margin:0;padding:0;background:var(--card);border-radius:
 <body>
 <div id="app">
   <section id="v-home" class="view on">
-    <div class="top"><div class="brand"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><defs><linearGradient id="lg1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#A8DCC4"/><stop offset="1" stop-color="#3B8C78"/></linearGradient><linearGradient id="lc1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFF1C7"/><stop offset="1" stop-color="#F6CF78"/></linearGradient></defs><rect width="512" height="512" rx="116" fill="url(#lg1)"/><ellipse cx="256" cy="446" rx="118" ry="14" fill="#1F5C4D" opacity=".22"/><circle cx="256" cy="150" r="62" fill="url(#lc1)"/><circle cx="256" cy="150" r="42" fill="none" stroke="#EFC25C" stroke-width="8"/><rect x="148" y="236" width="216" height="196" rx="62" fill="#fff"/><rect x="168" y="204" width="176" height="52" rx="26" fill="#fff"/><rect x="214" y="222" width="84" height="14" rx="7" fill="#3B8C78" opacity=".85"/><path d="M186 292c0-12 10-22 22-22" stroke="#DCEFE8" stroke-width="14" stroke-linecap="round" fill="none"/><path d="M256 360c-18-14-30-24-30-38a16 16 0 0 1 30-8 16 16 0 0 1 30 8c0 14-12 24-30 38z" fill="#3B8C78" opacity=".9" transform="translate(0,6) scale(1)"/></svg>Maaser</div><div class="topr"><div class="today" id="today"></div><button class="ibtn" id="themeBtn" aria-label="Toggle dark mode"></button></div></div>
+    <div class="top"><div class="brand"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><defs><linearGradient id="lg1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#A8DCC4"/><stop offset="1" stop-color="#3B8C78"/></linearGradient><linearGradient id="lc1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFF1C7"/><stop offset="1" stop-color="#F6CF78"/></linearGradient></defs><rect width="512" height="512" rx="116" fill="url(#lg1)"/><ellipse cx="256" cy="446" rx="118" ry="14" fill="#1F5C4D" opacity=".22"/><circle cx="256" cy="150" r="62" fill="url(#lc1)"/><circle cx="256" cy="150" r="42" fill="none" stroke="#EFC25C" stroke-width="8"/><rect x="148" y="236" width="216" height="196" rx="62" fill="#fff"/><rect x="168" y="204" width="176" height="52" rx="26" fill="#fff"/><rect x="214" y="222" width="84" height="14" rx="7" fill="#3B8C78" opacity=".85"/><path d="M186 292c0-12 10-22 22-22" stroke="#DCEFE8" stroke-width="14" stroke-linecap="round" fill="none"/><path d="M256 360c-18-14-30-24-30-38a16 16 0 0 1 30-8 16 16 0 0 1 30 8c0 14-12 24-30 38z" fill="#3B8C78" opacity=".9" transform="translate(0,6) scale(1)"/></svg>Maaser</div><div class="topr"><div class="today todayTxt"></div><button class="ibtn themeBtn" aria-label="Toggle dark mode"></button></div></div>
     <div class="card hero rise" id="hero" style="--d:0">
       <div class="label" id="oweLabel">You still owe</div>
       <div class="big" id="oweNum" data-v="0">₪0.00</div>
@@ -201,7 +201,7 @@ ul.list{list-style:none;margin:0;padding:0;background:var(--card);border-radius:
       <div class="card mini pot rise" style="--d:1">
         <div class="label">Maaser fund</div>
         <div class="num" id="potNum" data-v="0">₪0.00</div>
-        <div class="sub">In savings</div>
+        <div class="sub">Set aside</div>
       </div>
       <div class="card mini rise" style="--d:2">
         <div class="label">Last added</div>
@@ -215,7 +215,7 @@ ul.list{list-style:none;margin:0;padding:0;background:var(--card);border-radius:
   </section>
 
   <section id="v-savings" class="view">
-    <div class="top"><div class="brand">Savings</div><div class="today" id="svSub"></div></div>
+    <div class="top"><div class="brand">Savings</div><div class="topr"><div class="today todayTxt"></div><button class="ibtn themeBtn" aria-label="Toggle dark mode"></button></div></div>
     <div class="card rise" id="svTotal" style="background:linear-gradient(150deg,var(--sage-soft),var(--card) 62%)">
       <div class="label">Total savings</div>
       <div class="big" id="svTotNum" data-v="0">₪0.00</div>
@@ -353,7 +353,7 @@ function seed() {
   return { v: 1, created: todayISO(), openingOwed: 0, openingPot: 0, lastBackup: null, pin: null, dismissPin: false, entries: [] };
 }
 let S = load();
-function normalize() { S.sv = S.sv || {}; S.sv.buckets = S.sv.buckets || []; S.sv.goals = S.sv.goals || []; }
+function normalize() { S.ui = S.ui || {}; S.sv = S.sv || {}; S.sv.buckets = S.sv.buckets || []; S.sv.goals = S.sv.goals || []; }
 normalize();
 function load() {
   try { const raw = localStorage.getItem(KEY); if (raw) return JSON.parse(raw); } catch (e) {}
@@ -403,9 +403,10 @@ function rowHTML(e, i) {
 }
 
 /* ---------- render ---------- */
+const setToday = () => { const t = new Date().toLocaleDateString('en-GB', {weekday:'long', day:'numeric', month:'short'}); $$('.todayTxt').forEach(e => e.textContent = t); };
 function renderHome() {
   const {owed, pot} = totals();
-  $('#today').textContent = new Date().toLocaleDateString('en-GB', {weekday:'long', day:'numeric', month:'short'});
+  setToday();
   countTo($('#oweNum'), owed); countTo($('#potNum'), pot);
   const hero = $('#hero');
   hero.classList.toggle('ahead', owed < 0);
@@ -424,7 +425,7 @@ function renderHome() {
   else if (days > 3 && (!S.lastBackup || (Date.now() - S.lastBackup) / 864e5 > 30)) n = `<div class="card nudge"><span>${S.lastBackup ? 'It has been a while since your last backup.' : 'You have not saved a backup yet.'}</span><button data-act="backup">Back up</button></div>`;
   $('#nudge').innerHTML = n;
 }
-let histView = 'maaser';
+let histView = (S.ui && S.ui.hist) || 'maaser';
 function renderSavingsHistory(q) {
   let rows = [];
   S.sv.buckets.forEach(b => (b.log || []).forEach((l, i) => rows.push({b, l, i})));
@@ -473,6 +474,7 @@ const renderAll = () => { renderHome(); renderHistory(); renderSettings(); rende
 
 /* ---------- nav ---------- */
 function go(name) {
+  if (S.ui.tab !== name) { S.ui.tab = name; save(); }
   $$('.view').forEach(v => v.classList.toggle('on', v.id === 'v-' + name));
   $$('.tab').forEach(t => t.classList.toggle('on', t.dataset.go === name));
   if (name === 'home') renderHome();
@@ -489,7 +491,7 @@ document.addEventListener('click', e => {
   const a = e.target.closest('[data-act]'); if (a) return act(a.dataset.act);
 });
 $('#search').addEventListener('input', renderHistory);
-$('#histSeg').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; histView = b.dataset.h; renderHistory(); });
+$('#histSeg').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; histView = b.dataset.h; S.ui.hist = histView; save(); renderHistory(); });
 
 /* ---------- sheet ---------- */
 let D = null; // draft
@@ -611,7 +613,7 @@ $('#opSave').onclick = () => {
 $('#wipe').onclick = () => {
   if (!confirm('Erase ALL data on this phone? This cannot be undone.')) return;
   if (!confirm('Really erase everything?')) return;
-  localStorage.removeItem(KEY); S = { v:1, created: todayISO(), openingOwed:0, openingPot:0, lastBackup:null, pin:null, dismissPin:true, entries:[], sv:{buckets:[],goals:[]} }; save(); renderAll(); toast('Everything erased');
+  localStorage.removeItem(KEY); S = { v:1, created: todayISO(), openingOwed:0, openingPot:0, lastBackup:null, pin:null, dismissPin:true, entries:[], sv:{buckets:[],goals:[]} }; normalize(); save(); renderAll(); toast('Everything erased');
 };
 async function act(a) {
   if (a === 'backup') return doBackup();
@@ -697,8 +699,9 @@ let unlocking = false;
 async function lockNow() { if (!S.pin || unlocking) return; unlocking = true; await verifyPin('Enter PIN', false); unlocking = false; }
 let hiddenAt = 0;
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) hiddenAt = Date.now();
-  else if (S.pin && hiddenAt && Date.now() - hiddenAt > 60000) lockNow();
+  if (document.hidden) { hiddenAt = Date.now(); return; }
+  setToday();
+  if (S.pin && hiddenAt && Date.now() - hiddenAt > 60000) lockNow();
 });
 
 
@@ -707,7 +710,7 @@ const sfmt = c => (c < 0 ? '−' : '') + fmt(c);
 const svg = d => `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
 const ICON_LIQ = svg('<path d="M12 3s6 6.2 6 10.5a6 6 0 0 1-12 0C6 9.2 12 3 12 3z"/>');
 const ICON_LCK = svg('<rect x="5" y="11" width="14" height="9" rx="2.5"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>');
-let svView = 'buckets';
+let svView = (S.ui && S.ui.sv) || 'buckets';
 
 function svCalc(excludeGoal) {
   const B = S.sv.buckets, G = S.sv.goals, asg = {};
@@ -738,7 +741,7 @@ function renderSavings() {
   $('#svLiq').textContent = sfmt(c.liquid); $('#svLck').textContent = sfmt(c.locked);
   $('#barL').style.width = (c.all > 0 ? Math.max(0, c.liquid / c.all * 100) : 0) + '%';
   $('#barK').style.width = (c.all > 0 ? Math.max(0, c.locked / c.all * 100) : 0) + '%';
-  $('#svSub').textContent = B.length ? B.length + (B.length === 1 ? ' bucket' : ' buckets') : '';
+  setToday();
   // spare
   $('#spL').textContent = sfmt(c.spareL); $('#spK').textContent = sfmt(c.spareK); $('#spT').textContent = sfmt(c.spareL + c.spareK);
   $('#spWarn').innerHTML = c.over.length ? `<div class="wr" style="margin-top:12px">${c.over.map(i => `${esc(i.b.name)} is over-assigned by ${fmt(-i.spare)}`).join('<br>')}</div>` : '';
@@ -772,7 +775,7 @@ function goalsHTML(c) {
       ${f.warn.map(w => `<div class="wr">${esc(w)}</div>`).join('')}</div></li>`;
   }).join('') + '</ul>';
 }
-$('#svSeg').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; svView = b.dataset.v; renderSavings(); });
+$('#svSeg').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; svView = b.dataset.v; S.ui.sv = svView; save(); renderSavings(); });
 
 /* modal helpers */
 function openModal(html) { $('#mSheet').innerHTML = '<div class="grab"></div>' + html; $('#mBackdrop').classList.add('on'); $('#mSheet').scrollTop = 0; }
@@ -924,15 +927,16 @@ function applyTheme() {
   const t = S.theme || 'auto', r = document.documentElement;
   if (t === 'auto') r.removeAttribute('data-theme'); else r.dataset.theme = t;
   $('#tc').content = isDark() ? '#121917' : '#F5F8F6';
-  $('#themeBtn').innerHTML = isDark() ? SUN : MOON;
+  $$('.themeBtn').forEach(b => b.innerHTML = isDark() ? SUN : MOON);
   $$('#themeSeg button').forEach(b => b.classList.toggle('on', b.dataset.th === t));
 }
 function setTheme(t) { S.theme = t; save(); applyTheme(); }
-$('#themeBtn').onclick = () => setTheme(isDark() ? 'light' : 'dark');
+$$('.themeBtn').forEach(b => b.onclick = () => setTheme(isDark() ? 'light' : 'dark'));
 $('#themeSeg').addEventListener('click', e => { const b = e.target.closest('button'); if (b) setTheme(b.dataset.th); });
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
 applyTheme();
 renderAll();
+go(['home', 'savings', 'history', 'settings'].includes(S.ui.tab) ? S.ui.tab : 'home');
 if (S.pin) lockNow();
 window.__maaser = { totals, get state() { return S; } };
 })();
