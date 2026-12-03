@@ -199,7 +199,7 @@ ul.list{list-style:none;margin:0;padding:0;background:var(--card);border-radius:
     </div>
     <div class="grid2">
       <div class="card mini pot rise" style="--d:1">
-        <div class="label">Maaser pot</div>
+        <div class="label">Maaser fund</div>
         <div class="num" id="potNum" data-v="0">₪0.00</div>
         <div class="sub">In savings</div>
       </div>
@@ -227,7 +227,7 @@ ul.list{list-style:none;margin:0;padding:0;background:var(--card);border-radius:
     </div>
     <div id="svPot"></div>
     <div class="card rise" style="--d:1;margin-top:12px">
-      <div class="label" style="margin-bottom:12px">Spare after goals <span class="note">· not in the pot or any goal</span></div>
+      <div class="label" style="margin-bottom:12px">Spare after goals <span class="note">· not in the maaser fund or any goal</span></div>
       <div class="stats stats3">
         <div class="stat"><div class="label">Unlocked</div><div class="num" id="spL">₪0.00</div></div>
         <div class="stat"><div class="label">Locked</div><div class="num" id="spK">₪0.00</div></div>
@@ -271,7 +271,7 @@ ul.list{list-style:none;margin:0;padding:0;background:var(--card);border-radius:
       <p>Where things stood before the first entry in History. Change only if you need to correct the start.</p>
       <div class="two">
         <div class="fld" style="margin:0"><label>Owed (₪)</label><input id="opOwed" inputmode="decimal"></div>
-        <div class="fld" style="margin:0"><label>Pot (₪)</label><input id="opPot" inputmode="decimal"></div>
+        <div class="fld" style="margin:0"><label>Fund (₪)</label><input id="opPot" inputmode="decimal"></div>
       </div>
       <div class="btns" style="margin-top:12px"><button class="btn" id="opSave">Save</button></div>
     </div>
@@ -300,7 +300,7 @@ ul.list{list-style:none;margin:0;padding:0;background:var(--card);border-radius:
       <div class="grab"></div>
       <h3 id="sheetTitle">New entry</h3>
       <div class="seg" id="seg">
-        <button data-t="due">Income</button><button data-t="paid">Paid</button><button data-t="toPot">To pot</button><button data-t="pot">From pot</button>
+        <button data-t="due">Income</button><button data-t="paid">Paid</button><button data-t="toPot">To fund</button><button data-t="pot">From fund</button>
       </div>
       <div class="seg sub-seg hide" id="subSeg">
         <button data-s="potPaid">Paid to charity</button><button data-s="potBack">Back to my account</button>
@@ -341,9 +341,9 @@ const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const TYPES = {
   due:     {label:'Income',             impact:'Owed +',          owed:+1, pot:0,  cls:'up',   icon:'+', group:'due'},
   paid:    {label:'Paid out',          impact:'Owed −',          owed:-1, pot:0,  cls:'down', icon:'−', group:'pay'},
-  toPot:   {label:'Set aside to pot',  impact:'Owed − · Pot +',  owed:-1, pot:+1, cls:'down', icon:'↓', group:null},
-  potPaid: {label:'Paid from pot',     impact:'Pot −',           owed:0,  pot:-1, cls:'neu',  icon:'↑', group:'pay'},
-  potBack: {label:'Back to account',   impact:'Pot − · Owed +',  owed:+1, pot:-1, cls:'up',   icon:'↩', group:null},
+  toPot:   {label:'Set aside to fund',  impact:'Owed − · Fund +',  owed:-1, pot:+1, cls:'down', icon:'↓', group:null},
+  potPaid: {label:'Paid from fund',     impact:'Fund −',           owed:0,  pot:-1, cls:'neu',  icon:'↑', group:'pay'},
+  potBack: {label:'Back to account',   impact:'Fund − · Owed +',  owed:+1, pot:-1, cls:'up',   icon:'↩', group:null},
 };
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
 const todayISO = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0'); };
@@ -501,7 +501,7 @@ function syncSheet() {
   const g = group();
   $('#nameWrap').classList.toggle('hide', !g);
   $('#nameLabel').textContent = g === 'due' ? 'Source' : 'Paid to';
-  $('#saveBtn').textContent = {due:'Add income', paid:'Add payment', toPot:'Move to pot', potPaid:'Record payment from pot', potBack:'Move back to account'}[entryType()];
+  $('#saveBtn').textContent = {due:'Add income', paid:'Add payment', toPot:'Move to fund', potPaid:'Record payment from fund', potBack:'Move back to account'}[entryType()];
   buildChips(); markChips();
 }
 function nameStats(g) {
@@ -722,9 +722,9 @@ function renderSavings() {
   if (c.holder) {
     const bad = c.pot > c.holder.bal;
     pot = `<div class="card mini rise" style="--d:1;margin-top:12px;display:flex;justify-content:space-between;align-items:center;gap:12px;background:var(--sage-soft)">
-      <div><div class="label">Maaser pot · held in ${esc(c.holder.name)}</div><div class="note" style="margin-top:3px">Kept out of spare and goals${bad ? '' : ' · yours: ' + sfmt(c.all - c.pot)}</div>${bad ? '<div class="wr">The pot is more than this bucket holds</div>' : ''}</div>
+      <div><div class="label">Maaser fund · held in ${esc(c.holder.name)}</div><div class="note" style="margin-top:3px">Kept out of spare and goals${bad ? '' : ' · yours: ' + sfmt(c.all - c.pot)}</div>${bad ? '<div class="wr">The maaser fund is more than this bucket holds</div>' : ''}</div>
       <div class="num" style="font-size:20px;font-weight:630;white-space:nowrap">${fmt(c.pot)}</div></div>`;
-  } else if (B.length && c.pot > 0) pot = `<div class="card nudge" style="margin-top:12px"><span>Your maaser pot is ${fmt(c.pot)}. Open the bucket that holds it and tick "Holds my maaser pot".</span></div>`;
+  } else if (B.length && c.pot > 0) pot = `<div class="card nudge" style="margin-top:12px"><span>Your maaser fund is ${fmt(c.pot)}. Open the bucket that holds it and tick "Holds my maaser fund".</span></div>`;
   $('#svPot').innerHTML = pot;
   // spare
   $('#spL').textContent = sfmt(c.spareL); $('#spK').textContent = sfmt(c.spareK); $('#spT').textContent = sfmt(c.spareL + c.spareK);
@@ -735,7 +735,7 @@ function renderSavings() {
 function bucketRow(i, n) {
   const b = i.b, sp = i.spare;
   return `<li class="row" data-bk="${b.id}" style="--i:${n}"><div class="ic ${b.locked ? 'neu' : 'down'}">${b.locked ? ICON_LCK : ICON_LIQ}</div>
-    <div class="rt"><div class="rn">${esc(b.name)}</div><div class="rs">${b.type ? esc(b.type) + ' · ' : ''}${b.locked ? 'Locked' + (b.unlock ? ' until ' + fmtDate(b.unlock) : '') : 'Liquid'}${b.holdsPot ? ' · holds pot' : ''}</div></div>
+    <div class="rt"><div class="rn">${esc(b.name)}</div><div class="rs">${b.type ? esc(b.type) + ' · ' : ''}${b.locked ? 'Locked' + (b.unlock ? ' until ' + fmtDate(b.unlock) : '') : 'Liquid'}${b.holdsPot ? ' · holds fund' : ''}</div></div>
     <div class="rrr"><div class="ra">${fmt(b.bal)}</div><div class="rs2 ${sp < 0 ? 'bad' : ''}">${sp < 0 ? 'over by ' + fmt(-sp) : fmt(sp) + ' spare'}</div></div></li>`;
 }
 function bucketsHTML(c) {
@@ -785,7 +785,7 @@ function openBucket(id) {
     ${b ? '<div class="seg" id="bkMode" style="margin-top:16px"><button data-m="set">Set balance</button><button data-m="add">Add</button><button data-m="sub">Withdraw</button></div>' : ''}
     <div class="amt"><span>₪</span><input id="bkAmt" inputmode="decimal" placeholder="0.00" autocomplete="off" value="${b ? fromC(b.bal) : ''}"></div>
     <div class="pv" id="bkPv"></div>
-    <label class="check"><input type="checkbox" id="bkPot" ${b && b.holdsPot ? 'checked' : ''}><span>Holds my maaser pot<br><span class="note">The pot is kept out of this bucket's spare and out of goal funding.</span></span></label>
+    <label class="check"><input type="checkbox" id="bkPot" ${b && b.holdsPot ? 'checked' : ''}><span>Holds my maaser fund<br><span class="note">The maaser fund is kept out of this bucket's spare and out of goal funding.</span></span></label>
     ${hist ? '<div class="hist"><div style="border:0;font-weight:650;text-transform:uppercase;letter-spacing:.06em;font-size:12px"><span>Recent changes</span></div>' + hist + '</div>' : ''}
     <button class="save" id="bkSave">Save bucket</button>
     ${b ? '<button class="del" id="bkDel">Delete bucket</button>' : ''}`);
