@@ -185,6 +185,8 @@ ul.list{list-style:none;margin:0;padding:0;background:var(--card);border-radius:
 .hist div{display:flex;justify-content:space-between;padding:6px 2px;border-bottom:1px solid var(--line)}
 .sumline{margin-top:14px;padding:12px 14px;border-radius:14px;background:var(--sage-soft);font-size:14px;line-height:1.45}
 .pv{text-align:center;font-size:14px;color:var(--mute);min-height:20px}
+.okc{color:var(--sage);font-weight:650}.wrc{color:var(--clay);font-weight:650}
+.proj{margin-top:2px}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -723,15 +725,24 @@ function svCalc(excludeGoal) {
     spareL: sum(i => i.spare, lq), spareK: sum(i => i.spare, lk),
     over: info.filter(i => i.spare < 0)};
 }
+const taxOf = b => b.taxed === false ? 0 : (b.taxRate == null ? 25 : b.taxRate) / 100;
+const YEAR = 31557600000;
+function growth(b, date) {   // growth from today to the goal date, tax only on the growth
+  const years = date ? Math.max(0, (new Date(date + 'T12:00:00') - Date.now()) / YEAR) : 0;
+  const g = Math.pow(1 + (b.ret || 0) / 100, years) - 1, t = g > 0 ? g * taxOf(b) : 0;
+  return {g, t, factor: 1 + g - t};
+}
 function fundCalc(target, date, allocs, byBucket) {
-  let funded = 0, liq = 0, lck = 0; const warn = [];
+  let funded = 0, liq = 0, lck = 0, proj = 0, growthAmt = 0, taxAmt = 0, hasRet = false; const warn = [];
   allocs.forEach(a => {
     const b = byBucket[a.bucket]; if (!b || !(a.amt > 0)) return;
     funded += a.amt;
+    const gr = growth(b, date); proj += a.amt * gr.factor; growthAmt += a.amt * gr.g; taxAmt += a.amt * gr.t; if (b.ret) hasRet = true;
     if (b.locked) { lck += a.amt; if (date && b.unlock && b.unlock > date) warn.push(`${fmt(a.amt)} in ${b.name} unlocks ${fmtDate(b.unlock)}, after the target date`); }
     else liq += a.amt;
   });
-  return {funded, liq, lck, warn, left: target - funded};
+  proj = Math.round(proj);
+  return {funded, liq, lck, warn, left: target - funded, proj, growthAmt: Math.round(growthAmt), taxAmt: Math.round(taxAmt), hasRet};
 }
 const bucketMap = () => Object.fromEntries(S.sv.buckets.map(b => [b.id, b]));
 
@@ -751,7 +762,7 @@ function renderSavings() {
 function bucketRow(i, n) {
   const b = i.b, sp = i.spare;
   return `<li class="row" data-bk="${b.id}" style="--i:${n}"><div class="ic ${b.locked ? 'neu' : 'down'}">${b.locked ? ICON_LCK : ICON_LIQ}</div>
-    <div class="rt"><div class="rn">${esc(b.name)}</div><div class="rs">${b.type ? esc(b.type) + ' · ' : ''}${b.locked ? 'Locked' + (b.unlock ? ' until ' + fmtDate(b.unlock) : '') : 'Liquid'}</div></div>
+    <div class="rt"><div class="rn">${esc(b.name)}</div><div class="rs">${b.type ? esc(b.type) + ' · ' : ''}${b.locked ? 'Locked' + (b.unlock ? ' until ' + fmtDate(b.unlock) : '') : 'Liquid'}${b.ret ? ' · ' + b.ret + '%/yr' : ''}${b.taxed === false ? ' · tax-free' : ''}</div></div>
     <div class="rrr"><div class="ra">${fmt(b.bal)}</div><div class="rs2 ${sp < 0 ? 'bad' : ''}">${sp < 0 ? 'over by ' + fmt(-sp) : fmt(sp) + ' spare'}</div></div></li>`;
 }
 function bucketsHTML(c) {
@@ -772,6 +783,7 @@ function goalsHTML(c) {
       <div class="bar"><i style="width:${pct}%"></i></div>
       <div class="rs">${fmt(f.funded)} of ${fmt(g.target)} · ${status}</div>
       ${f.funded > 0 ? `<div class="rs">${fmt(f.liq)} unlocked · ${fmt(f.lck)} locked</div>` : ''}
+      ${g.date && f.funded > 0 ? `<div class="rs proj">Projected by ${fmtDate(g.date)}: <b>${fmt(f.proj)}</b> · <span class="${f.proj >= g.target ? 'okc' : 'wrc'}">${f.proj >= g.target ? fmt(f.proj - g.target) + ' ahead' : fmt(g.target - f.proj) + ' short'}</span></div>${f.hasRet ? '' : '<div class="rs">Add returns to your buckets to project growth</div>'}` : ''}
       ${f.warn.map(w => `<div class="wr">${esc(w)}</div>`).join('')}</div></li>`;
   }).join('') + '</ul>';
 }
@@ -788,7 +800,7 @@ const fromC = c => (c / 100).toFixed(2);
 let BK = null;
 function openBucket(id) {
   const b = id ? S.sv.buckets.find(x => x.id === id) : null;
-  BK = {id: b ? b.id : null, mode: 'set', locked: b ? b.locked : false, base: b ? b.bal : 0};
+  BK = {id: b ? b.id : null, mode: 'set', locked: b ? b.locked : false, base: b ? b.bal : 0, taxed: b ? b.taxed !== false : true};
   const types = [...new Set(S.sv.buckets.map(x => x.type).filter(Boolean))];
   const hist = b ? [...(b.log || [])].reverse().slice(0, 6).map(l => `<div><span>${fmtDate(l.date)}</span><span>${l.delta >= 0 ? '+' : '−'}${fmt(l.delta)} → ${fmt(l.bal)}</span></div>`).join('') : '';
   openModal(`
@@ -797,6 +809,9 @@ function openBucket(id) {
     <div class="fld"><label>Type</label><input id="bkType" autocomplete="off" placeholder="Type or tap below" value="${b ? esc(b.type) : ''}"></div>
     ${types.length ? '<div class="chips" id="bkChips">' + types.map(t => `<button class="chip" data-t="${esc(t)}">${esc(t)}</button>`).join('') + '</div>' : ''}
     <div class="seg" id="bkLock" style="margin-top:14px"><button data-l="0">Liquid</button><button data-l="1">Locked</button></div>
+    <div class="fld"><label>Expected return (% per year)</label><input id="bkRet" inputmode="decimal" placeholder="e.g. 4.5" autocomplete="off" value="${b && b.ret != null ? b.ret : ''}"></div>
+    <div class="seg" id="bkTax" style="margin-top:12px"><button data-x="1">Taxed on gains</button><button data-x="0">Tax-free</button></div>
+    <div class="fld" id="bkTaxWrap"><label>Tax rate on gains (%)</label><input id="bkTaxRate" inputmode="decimal" autocomplete="off" value="${b && b.taxRate != null ? b.taxRate : 25}"></div>
     <div class="fld" id="bkUnlockWrap"><label>Unlocks on (optional)</label><input type="date" id="bkUnlock" value="${b ? b.unlock || '' : ''}"></div>
     ${b ? '<div class="seg" id="bkMode" style="margin-top:16px"><button data-m="set">Set balance</button><button data-m="add">Add</button><button data-m="sub">Withdraw</button></div>' : ''}
     <div class="amt"><span>₪</span><input id="bkAmt" inputmode="decimal" placeholder="0.00" autocomplete="off" value="${b ? fromC(b.bal) : ''}"></div>
@@ -807,11 +822,14 @@ function openBucket(id) {
   const sync = () => {
     $$('#bkLock button').forEach(x => x.classList.toggle('on', (x.dataset.l === '1') === BK.locked));
     $('#bkUnlockWrap').classList.toggle('hide', !BK.locked);
+    $$('#bkTax button').forEach(x => x.classList.toggle('on', (x.dataset.x === '1') === BK.taxed));
+    $('#bkTaxWrap').classList.toggle('hide', !BK.taxed);
     $$('#bkMode button').forEach(x => x.classList.toggle('on', x.dataset.m === BK.mode));
     if (BK.id) { const v = parseAmt($('#bkAmt').value), nb = bkNewBal();
       $('#bkPv').textContent = (BK.mode !== 'set' || (!isNaN(v) && nb !== BK.base)) && nb !== null ? `New balance ${fmt(nb)}${nb !== BK.base ? ' (' + (nb > BK.base ? '+' : '−') + fmt(nb - BK.base) + ')' : ''}` : ''; }
   };
   BK.sync = sync; sync();
+  $('#bkTax').onclick = e => { const x = e.target.closest('button'); if (x) { BK.taxed = x.dataset.x === '1'; sync(); } };
   $('#bkLock').onclick = e => { const x = e.target.closest('button'); if (x) { BK.locked = x.dataset.l === '1'; sync(); } };
   if ($('#bkMode')) $('#bkMode').onclick = e => { const x = e.target.closest('button'); if (!x) return; BK.mode = x.dataset.m; $('#bkAmt').value = BK.mode === 'set' ? fromC(BK.base) : ''; sync(); if (BK.mode !== 'set') $('#bkAmt').focus(); };
   $('#bkAmt').oninput = sync;
@@ -829,7 +847,9 @@ function saveBucket() {
   const name = $('#bkName').value.trim(); if (!name) { $('#bkName').focus(); return shake($('#bkName')); }
   const nb = bkNewBal(); if (nb === null) return shake($('.amt'));
   if (nb < 0) return toast("A balance can't go below zero");
-  const f = {name, type: $('#bkType').value.trim(), locked: BK.locked, unlock: BK.locked ? $('#bkUnlock').value : ''};
+  const num = (id, d) => { const v = parseFloat($(id).value.replace(',', '.')); return isNaN(v) ? d : v; };
+  const f = {name, type: $('#bkType').value.trim(), locked: BK.locked, unlock: BK.locked ? $('#bkUnlock').value : '',
+    ret: num('#bkRet', null), taxed: BK.taxed, taxRate: Math.min(100, Math.max(0, num('#bkTaxRate', 25)))};
   let b = BK.id ? S.sv.buckets.find(x => x.id === BK.id) : null;
   if (!b) { b = {id: uid(), bal: nb, log: [{ts: Date.now(), date: todayISO(), delta: nb, bal: nb}]}; S.sv.buckets.push(b); }
   else if (nb !== b.bal) { (b.log = b.log || []).push({ts: Date.now(), date: todayISO(), delta: nb - b.bal, bal: nb}); b.bal = nb; }
@@ -900,7 +920,10 @@ function drawSum() {
   const bm = bucketMap(), allocs = GD.alloc.map(a => ({bucket: a.bucket, amt: parseAmt(a.amt) || 0}));
   const f = fundCalc(gdTarget(), $('#glDate').value, allocs, bm);
   const status = f.left > 0 ? `${fmt(f.left)} still needed` : f.left < 0 ? `${fmt(-f.left)} over target` : 'fully funded';
-  $('#glSum').innerHTML = `Funded <b>${fmt(f.funded)}</b> of <b>${fmt(gdTarget())}</b> · ${status}<br><span class="note">${fmt(f.liq)} unlocked · ${fmt(f.lck)} locked</span>${f.warn.map(w => `<div class="wr">${esc(w)}</div>`).join('')}`;
+  const date = $('#glDate').value, tg = gdTarget();
+  const pj = !date ? '<div class="note" style="margin-top:8px">Add a target date to see a projection.</div>'
+    : `<div style="margin-top:8px">Projected by ${fmtDate(date)}: <b>${fmt(f.proj)}</b> after ${fmt(f.taxAmt)} tax<br><span class="${f.proj >= tg ? 'okc' : 'wrc'}">${f.proj >= tg ? fmt(f.proj - tg) + ' ahead of target' : fmt(tg - f.proj) + ' short of target'}</span>${f.hasRet ? '' : '<div class="note">No returns set on these buckets yet.</div>'}</div>`;
+  $('#glSum').innerHTML = `Funded <b>${fmt(f.funded)}</b> of <b>${fmt(tg)}</b> · ${status}<br><span class="note">${fmt(f.liq)} unlocked · ${fmt(f.lck)} locked</span>${pj}${f.warn.map(w => `<div class="wr">${esc(w)}</div>`).join('')}`;
 }
 function saveGoal() {
   const name = $('#glName').value.trim(); if (!name) { $('#glName').focus(); return shake($('#glName')); }
