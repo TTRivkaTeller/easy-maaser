@@ -225,9 +225,8 @@ ul.list{list-style:none;margin:0;padding:0;background:var(--card);border-radius:
         <div class="stat"><div class="label"><span class="dotk" style="background:#A9B8B3"></span>Locked</div><div class="num" id="svLck">₪0.00</div></div>
       </div>
     </div>
-    <div id="svPot"></div>
     <div class="card rise" style="--d:1;margin-top:12px">
-      <div class="label" style="margin-bottom:12px">Spare after goals <span class="note">· not in the maaser fund or any goal</span></div>
+      <div class="label" style="margin-bottom:12px">Spare after goals <span class="note">· not assigned to any goal</span></div>
       <div class="stats stats3">
         <div class="stat"><div class="label">Unlocked</div><div class="num" id="spL">₪0.00</div></div>
         <div class="stat"><div class="label">Locked</div><div class="num" id="spK">₪0.00</div></div>
@@ -711,15 +710,15 @@ const ICON_LCK = svg('<rect x="5" y="11" width="14" height="9" rx="2.5"/><path d
 let svView = 'buckets';
 
 function svCalc(excludeGoal) {
-  const B = S.sv.buckets, G = S.sv.goals, pot = totals().pot, asg = {};
+  const B = S.sv.buckets, G = S.sv.goals, asg = {};
   G.forEach(g => { if (g.id === excludeGoal) return; g.alloc.forEach(a => asg[a.bucket] = (asg[a.bucket] || 0) + a.amt); });
-  const info = B.map(b => { const reserve = b.holdsPot ? pot : 0, a = asg[b.id] || 0; return {b, reserve, asg: a, spare: b.bal - reserve - a}; });
+  const info = B.map(b => { const a = asg[b.id] || 0; return {b, reserve: 0, asg: a, spare: b.bal - a}; });
   const sum = (f, pred) => info.filter(pred).reduce((t, i) => t + f(i), 0);
   const lq = i => !i.b.locked, lk = i => i.b.locked;
-  return {pot, info, byId: Object.fromEntries(info.map(i => [i.b.id, i])),
+  return {info, byId: Object.fromEntries(info.map(i => [i.b.id, i])),
     all: sum(i => i.b.bal, () => true), liquid: sum(i => i.b.bal, lq), locked: sum(i => i.b.bal, lk),
     spareL: sum(i => i.spare, lq), spareK: sum(i => i.spare, lk),
-    over: info.filter(i => i.spare < 0), holder: B.find(b => b.holdsPot)};
+    over: info.filter(i => i.spare < 0)};
 }
 function fundCalc(target, date, allocs, byBucket) {
   let funded = 0, liq = 0, lck = 0; const warn = [];
@@ -740,15 +739,6 @@ function renderSavings() {
   $('#barL').style.width = (c.all > 0 ? Math.max(0, c.liquid / c.all * 100) : 0) + '%';
   $('#barK').style.width = (c.all > 0 ? Math.max(0, c.locked / c.all * 100) : 0) + '%';
   $('#svSub').textContent = B.length ? B.length + (B.length === 1 ? ' bucket' : ' buckets') : '';
-  // pot
-  let pot = '';
-  if (c.holder) {
-    const bad = c.pot > c.holder.bal;
-    pot = `<div class="card mini rise" style="--d:1;margin-top:12px;display:flex;justify-content:space-between;align-items:center;gap:12px;background:var(--sage-soft)">
-      <div><div class="label">Maaser fund · held in ${esc(c.holder.name)}</div><div class="note" style="margin-top:3px">Kept out of spare and goals${bad ? '' : ' · yours: ' + sfmt(c.all - c.pot)}</div>${bad ? '<div class="wr">The maaser fund is more than this bucket holds</div>' : ''}</div>
-      <div class="num" style="font-size:20px;font-weight:630;white-space:nowrap">${fmt(c.pot)}</div></div>`;
-  } else if (B.length && c.pot > 0) pot = `<div class="card nudge" style="margin-top:12px"><span>Your maaser fund is ${fmt(c.pot)}. Open the bucket that holds it and tick "Holds my maaser fund".</span></div>`;
-  $('#svPot').innerHTML = pot;
   // spare
   $('#spL').textContent = sfmt(c.spareL); $('#spK').textContent = sfmt(c.spareK); $('#spT').textContent = sfmt(c.spareL + c.spareK);
   $('#spWarn').innerHTML = c.over.length ? `<div class="wr" style="margin-top:12px">${c.over.map(i => `${esc(i.b.name)} is over-assigned by ${fmt(-i.spare)}`).join('<br>')}</div>` : '';
@@ -758,7 +748,7 @@ function renderSavings() {
 function bucketRow(i, n) {
   const b = i.b, sp = i.spare;
   return `<li class="row" data-bk="${b.id}" style="--i:${n}"><div class="ic ${b.locked ? 'neu' : 'down'}">${b.locked ? ICON_LCK : ICON_LIQ}</div>
-    <div class="rt"><div class="rn">${esc(b.name)}</div><div class="rs">${b.type ? esc(b.type) + ' · ' : ''}${b.locked ? 'Locked' + (b.unlock ? ' until ' + fmtDate(b.unlock) : '') : 'Liquid'}${b.holdsPot ? ' · holds fund' : ''}</div></div>
+    <div class="rt"><div class="rn">${esc(b.name)}</div><div class="rs">${b.type ? esc(b.type) + ' · ' : ''}${b.locked ? 'Locked' + (b.unlock ? ' until ' + fmtDate(b.unlock) : '') : 'Liquid'}</div></div>
     <div class="rrr"><div class="ra">${fmt(b.bal)}</div><div class="rs2 ${sp < 0 ? 'bad' : ''}">${sp < 0 ? 'over by ' + fmt(-sp) : fmt(sp) + ' spare'}</div></div></li>`;
 }
 function bucketsHTML(c) {
@@ -808,7 +798,6 @@ function openBucket(id) {
     ${b ? '<div class="seg" id="bkMode" style="margin-top:16px"><button data-m="set">Set balance</button><button data-m="add">Add</button><button data-m="sub">Withdraw</button></div>' : ''}
     <div class="amt"><span>₪</span><input id="bkAmt" inputmode="decimal" placeholder="0.00" autocomplete="off" value="${b ? fromC(b.bal) : ''}"></div>
     <div class="pv" id="bkPv"></div>
-    <label class="check"><input type="checkbox" id="bkPot" ${b && b.holdsPot ? 'checked' : ''}><span>Holds my maaser fund<br><span class="note">The maaser fund is kept out of this bucket's spare and out of goal funding.</span></span></label>
     ${hist ? '<div class="hist"><div style="border:0;font-weight:650;text-transform:uppercase;letter-spacing:.06em;font-size:12px"><span>Recent changes</span></div>' + hist + '</div>' : ''}
     <button class="save" id="bkSave">Save bucket</button>
     ${b ? '<button class="del" id="bkDel">Delete bucket</button>' : ''}`);
@@ -837,12 +826,11 @@ function saveBucket() {
   const name = $('#bkName').value.trim(); if (!name) { $('#bkName').focus(); return shake($('#bkName')); }
   const nb = bkNewBal(); if (nb === null) return shake($('.amt'));
   if (nb < 0) return toast("A balance can't go below zero");
-  const f = {name, type: $('#bkType').value.trim(), locked: BK.locked, unlock: BK.locked ? $('#bkUnlock').value : '', holdsPot: $('#bkPot').checked};
+  const f = {name, type: $('#bkType').value.trim(), locked: BK.locked, unlock: BK.locked ? $('#bkUnlock').value : ''};
   let b = BK.id ? S.sv.buckets.find(x => x.id === BK.id) : null;
   if (!b) { b = {id: uid(), bal: nb, log: [{ts: Date.now(), date: todayISO(), delta: nb, bal: nb}]}; S.sv.buckets.push(b); }
   else if (nb !== b.bal) { (b.log = b.log || []).push({ts: Date.now(), date: todayISO(), delta: nb - b.bal, bal: nb}); b.bal = nb; }
   Object.assign(b, f);
-  if (f.holdsPot) S.sv.buckets.forEach(x => { if (x.id !== b.id) x.holdsPot = false; });
   save(); closeModal(); renderAll(); toast('Saved ' + name + ' · ' + fmt(b.bal));
 }
 function deleteBucket() {
