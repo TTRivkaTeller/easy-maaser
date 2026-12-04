@@ -259,6 +259,11 @@ ul.list{list-style:none;margin:0;padding:0;background:var(--card);border-radius:
       <div class="seg" id="themeSeg"><button data-th="auto">Auto</button><button data-th="light">Light</button><button data-th="dark">Dark</button></div>
     </div>
     <div class="card set rise" style="--d:1">
+      <h4>Exchange rate (USD → ₪)</h4>
+      <p id="fxInfo"></p>
+      <div class="btns"><button class="btn pri" id="fxRefresh">Refresh</button><button class="btn" id="fxSet">Set manually</button></div>
+    </div>
+    <div class="card set rise" style="--d:1">
       <h4>PIN lock</h4>
       <p id="pinInfo"></p>
       <div class="btns" id="pinBtns"></div>
@@ -467,6 +472,7 @@ function renderHistory() {
   $('#histList').innerHTML = html;
 }
 function renderSettings() {
+  renderFx();
   $('#pinInfo').textContent = S.pin ? (S.bio ? 'On: fingerprint or phone lock, with your PIN as backup. The app locks when you open it and after a minute away.' : 'PIN is on. The app locks when you open it and after a minute away.') : 'Off. Anyone who picks up your phone could open the app.';
   $('#pinBtns').innerHTML = (S.pin
     ? '<button class="btn" data-act="pin">Change PIN</button><button class="btn warn" data-act="pinoff">Turn off</button>'
@@ -722,7 +728,7 @@ async function lockNow() { if (!S.pin || unlocking) return; unlocking = true; aw
 let hiddenAt = 0;
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { hiddenAt = Date.now(); return; }
-  setToday();
+  setToday(); fetchFx();
   if (S.pin && hiddenAt && Date.now() - hiddenAt > 60000) lockNow();
 });
 
@@ -734,9 +740,18 @@ const ICON_LIQ = svg('<path d="M12 3s6 6.2 6 10.5a6 6 0 0 1-12 0C6 9.2 12 3 12 3
 const ICON_LCK = svg('<rect x="5" y="11" width="14" height="9" rx="2.5"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>');
 let svView = (S.ui && S.ui.sv) || 'buckets';
 
+/* goals funded with "all of a bucket" take whatever the bucket holds beyond fixed amounts; resolved here */
+function resolveAll(excludeGoal) {
+  const bm = bucketMap(), G = S.sv.goals.filter(g => g.id !== excludeGoal), fixed = {}, nAll = {};
+  G.forEach(g => g.alloc.forEach(a => { if (a.all) nAll[a.bucket] = (nAll[a.bucket] || 0) + 1; else fixed[a.bucket] = (fixed[a.bucket] || 0) + a.amt; }));
+  return G.map(g => ({...g, alloc: g.alloc.map(a => {
+    if (!a.all) return a; const b = bm[a.bucket];
+    return {bucket: a.bucket, all: true, amt: b ? Math.round(Math.max(0, b.bal - (fixed[a.bucket] || 0)) / nAll[a.bucket]) : 0};
+  })}));
+}
 function svCalc(excludeGoal) {
-  const B = S.sv.buckets, G = S.sv.goals, asg = {};
-  G.forEach(g => { if (g.id === excludeGoal) return; g.alloc.forEach(a => asg[a.bucket] = (asg[a.bucket] || 0) + a.amt); });
+  const B = S.sv.buckets, G = resolveAll(excludeGoal), asg = {};
+  G.forEach(g => g.alloc.forEach(a => asg[a.bucket] = (asg[a.bucket] || 0) + a.amt));
   const info = B.map(b => { const a = asg[b.id] || 0; return {b, reserve: 0, asg: a, spare: b.bal - a}; });
   const sum = (f, pred) => info.filter(pred).reduce((t, i) => t + f(i), 0);
   const lq = i => !i.b.locked, lk = i => i.b.locked;
@@ -747,7 +762,33 @@ function svCalc(excludeGoal) {
 }
 const taxOf = b => b.taxed === false ? 0 : (b.taxRate == null ? 25 : b.taxRate) / 100;
 const YEAR = 31557600000;
+const mkey = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+function esppMonths(b) {   // months still to come: next month through the purchase month
+  if (!b.unlock) return [];
+  const out = [], end = b.unlock.slice(0, 7), now = new Date(); let y = now.getFullYear(), m = now.getMonth() + 2;
+  if (m > 12) { m = 1; y++; }
+  for (let i = 0; i < 120; i++) { const k = y + '-' + String(m).padStart(2, '0'); if (k > end) break; out.push(k); if (++m > 12) { m = 1; y++; } }
+  return out;
+}
+function planFor(e, k) { let a = 0, f = ''; ((e && e.plan) || []).forEach(r => { if (r.from && r.from <= k && r.from >= f) { a = r.amt; f = r.from; } }); return a; }
+const fxRate = () => S.fx ? (S.fx.override || S.fx.rate || 0) : 0;
+function esppCalc(b, bal) {
+  const e = b.espp || {}; bal = bal == null ? (b.bal || 0) : bal;
+  const disc = (e.discount == null ? 15 : e.discount) / 100, tb = (e.taxBenefit == null ? 35 : e.taxBenefit) + (e.taxBL == null ? 12.17 : e.taxBL), tc = e.taxCap == null ? 25 : e.taxCap;
+  const F = e.predPrice || e.priceNow || 0, Sp = e.predSale || F;
+  const ref = e.lookback !== false && e.offerPrice && F ? Math.min(e.offerPrice, F) : F;
+  const buy = e.buyOverride || (ref ? ref * (1 - disc) : 0);
+  const r = F && buy ? F / buy : 1 / (1 - disc), rs = F && Sp ? Sp / F : 1;
+  const gross = bal * r * rs, benefit = bal * (r - 1), cgain = bal * r * (rs - 1);
+  const taxB = Math.max(0, benefit) * tb / 100, taxC = cgain > 0 ? cgain * tc / 100 : 0;
+  const fx = fxRate(), shares = fx && buy ? bal / 100 / fx / buy : 0;
+  return {gross: Math.round(gross), benefit: Math.round(benefit), cgain: Math.round(cgain), taxB: Math.round(taxB), taxC: Math.round(taxC), net: Math.round(gross - taxB - taxC), buy, F, Sp, shares, fx, tb, tc};
+}
 function growth(b, date) {   // growth from today to the goal date, tax only on the growth
+  if (b.espp) {
+    if (!date || !(b.bal > 0) || (b.unlock && date < b.unlock)) return {g: 0, t: 0, factor: 1};
+    const c = esppCalc(b); return {g: (c.gross - b.bal) / b.bal, t: (c.taxB + c.taxC) / b.bal, factor: c.net / b.bal};
+  }
   const years = date ? Math.max(0, (new Date(date + 'T12:00:00') - Date.now()) / YEAR) : 0;
   const g = Math.pow(1 + (b.ret || 0) / 100, years) - 1, t = g > 0 ? g * taxOf(b) : 0;
   return {g, t, factor: 1 + g - t};
@@ -782,7 +823,7 @@ function renderSavings() {
 function bucketRow(i, n) {
   const b = i.b, sp = i.spare;
   return `<li class="row" data-bk="${b.id}" style="--i:${n}"><div class="ic ${b.locked ? 'neu' : 'down'}">${b.locked ? ICON_LCK : ICON_LIQ}</div>
-    <div class="rt"><div class="rn">${esc(b.name)}</div><div class="rs">${b.type ? esc(b.type) + ' · ' : ''}${b.locked ? 'Locked' + (b.unlock ? ' until ' + fmtDate(b.unlock) : '') : 'Liquid'}${b.ret ? ' · ' + b.ret + '%/yr' : ''}${b.taxed === false ? ' · tax-free' : ''}</div></div>
+    <div class="rt"><div class="rn">${esc(b.name)}</div><div class="rs">${b.espp ? 'ESPP · ' + (b.unlock ? 'buys ' + fmtDate(b.unlock) : 'set a purchase date') + (b.bal > 0 ? ' · ~' + fmt(esppCalc(b).net) + ' after tax' : '') : (b.type ? esc(b.type) + ' · ' : '') + (b.locked ? 'Locked' + (b.unlock ? ' until ' + fmtDate(b.unlock) : '') : 'Liquid') + (b.ret ? ' · ' + b.ret + '%/yr' : '') + (b.taxed === false ? ' · tax-free' : '')}</div></div>
     <div class="rrr"><div class="ra">${fmt(b.bal)}</div><div class="rs2 ${sp < 0 ? 'bad' : ''}">${sp < 0 ? 'over by ' + fmt(-sp) : fmt(sp) + ' spare'}</div></div></li>`;
 }
 function bucketsHTML(c) {
@@ -807,10 +848,10 @@ function moveGoal(id, dir) {
 function goalsHTML(c) {
   const G = S.sv.goals;
   if (!G.length) return '<ul class="list" style="margin-top:12px"><li class="empty">No goals yet. Tap + to add one and choose which buckets fund it.</li></ul>';
-  const bm = bucketMap();
+  const bm = bucketMap(), RG = resolveAll();
   const bar = `<div class="btns" style="margin:12px 2px 0;justify-content:flex-end;align-items:center">${reorder ? '<span class="note" style="flex:1;padding-left:4px">Use the arrows to move goals</span><button class="btn pri" data-a2="done">Done</button>' : '<button class="btn" data-a2="reorder">Reorder</button><button class="btn" data-a2="bydate">Sort by date</button>'}</div>`;
   return bar + '<ul class="list" style="margin-top:12px">' + G.map((g, n) => {
-    const f = fundCalc(g.target, g.date, g.alloc, bm), fut = !!g.date;
+    const f = fundCalc(g.target, g.date, RG[n].alloc, bm), fut = !!g.date;
     const have = fut ? f.proj : f.funded, diff = have - g.target, pct = g.target > 0 ? Math.min(100, have / g.target * 100) : 0;
     const status = diff > 0 ? fmt(diff) + ' ahead' : diff === 0 ? 'Met' : fmt(-diff) + ' short';
     const factor = f.funded > 0 ? f.proj / f.funded : 1;
@@ -823,6 +864,7 @@ function goalsHTML(c) {
       ${fut && diff < 0 ? `<div class="rs">Add about ${fmt(-diff / factor)} today to reach it</div>` : ''}
       ${fut && f.funded > 0 && !f.hasRet ? '<div class="rs">Add returns to your buckets to project growth</div>' : ''}
       ${!fut ? '<div class="rs">Add a date to project growth</div>' : ''}
+      ${g.alloc.some(a => a.all) ? `<div class="rs">Takes all of ${g.alloc.filter(a => a.all).map(a => esc((bm[a.bucket] || {}).name || '')).join(', ')}, so it grows with it</div>` : ''}
       ${f.warn.map(w => `<div class="wr">${esc(w)}</div>`).join('')}</div>${mv}</li>`;
   }).join('') + '</ul>';
 }
@@ -837,44 +879,107 @@ const fromC = c => (c / 100).toFixed(2);
 
 /* ---- bucket sheet ---- */
 let BK = null;
+const e5f = (id, label, val, ph) => `<div class="fld"><label>${label}</label><input id="${id}" inputmode="decimal" autocomplete="off" placeholder="${ph || ''}" value="${val || ''}"></div>`;
 function openBucket(id) {
-  const b = id ? S.sv.buckets.find(x => x.id === id) : null;
-  BK = {id: b ? b.id : null, mode: 'set', locked: b ? b.locked : false, base: b ? b.bal : 0, taxed: b ? b.taxed !== false : true};
-  const types = [...new Set(S.sv.buckets.map(x => x.type).filter(Boolean))];
-  const hist = b ? [...(b.log || [])].reverse().slice(0, 6).map(l => `<div><span>${fmtDate(l.date)}</span><span>${l.delta >= 0 ? '+' : '−'}${fmt(l.delta)} → ${fmt(l.bal)}</span></div>`).join('') : '';
+  const b = id ? S.sv.buckets.find(x => x.id === id) : null, e = (b && b.espp) || null;
+  BK = {id: b ? b.id : null, mode: 'set', locked: b ? b.locked : false, base: b ? b.bal : 0, taxed: b ? b.taxed !== false : true,
+    kind: e ? 'espp' : 'reg', lb: e ? e.lookback !== false : true,
+    plan: e && e.plan && e.plan.length ? e.plan.map(r => ({from: r.from, amt: fromC(r.amt)})) : [{from: mkey(new Date()), amt: ''}]};
+  const types = [...new Set(S.sv.buckets.map(x => x.type).filter(t => t && t !== 'ESPP'))];
+  const hist = b ? [...(b.log || [])].reverse().slice(0, 6).map(l => `<div><span>${fmtDate(l.date)}${l.note ? ' · ' + esc(l.note) : ''}</span><span>${l.delta >= 0 ? '+' : '−'}${fmt(Math.abs(l.delta))} → ${fmt(l.bal)}</span></div>`).join('') : '';
+  const k = mkey(new Date()), pa = e ? planFor(e, k) : 0, logged = b && (b.log || []).some(l => l.plan === k);
   openModal(`
     <h3>${b ? 'Edit bucket' : 'New bucket'}</h3>
-    <div class="fld" style="margin-top:0"><label>Name</label><input id="bkName" autocomplete="off" placeholder="e.g. Rainy day fund" value="${b ? esc(b.name) : ''}"></div>
-    <div class="fld"><label>Type</label><input id="bkType" autocomplete="off" placeholder="Type or tap below" value="${b ? esc(b.type) : ''}"></div>
-    ${types.length ? '<div class="chips" id="bkChips">' + types.map(t => `<button class="chip" data-t="${esc(t)}">${esc(t)}</button>`).join('') + '</div>' : ''}
+    ${b ? '' : '<div class="seg" id="bkKind"><button data-k="reg">Regular</button><button data-k="espp">ESPP</button></div>'}
+    <div class="fld" ${b ? 'style="margin-top:0"' : ''}><label>Name</label><input id="bkName" autocomplete="off" placeholder="e.g. Rainy day fund" value="${b ? esc(b.name) : ''}"></div>
+    <div id="bkTypeW"><div class="fld"><label>Type</label><input id="bkType" autocomplete="off" placeholder="Type or tap below" value="${b && !e ? esc(b.type) : ''}"></div>
+    ${types.length ? '<div class="chips" id="bkChips">' + types.map(t => `<button class="chip" data-t="${esc(t)}">${esc(t)}</button>`).join('') + '</div>' : ''}</div>
     <div class="seg" id="bkLock" style="margin-top:14px"><button data-l="0">Liquid</button><button data-l="1">Locked</button></div>
-    <div class="fld"><label>Expected return (% per year)</label><input id="bkRet" inputmode="decimal" placeholder="e.g. 4.5" autocomplete="off" value="${b && b.ret != null ? b.ret : ''}"></div>
+    <div id="bkRetW"><div class="fld"><label>Expected return (% per year)</label><input id="bkRet" inputmode="decimal" placeholder="e.g. 4.5" autocomplete="off" value="${b && b.ret != null ? b.ret : ''}"></div>
     <div class="seg" id="bkTax" style="margin-top:12px"><button data-x="1">Taxed on gains</button><button data-x="0">Tax-free</button></div>
-    <div class="fld" id="bkTaxWrap"><label>Tax rate on gains (%)</label><input id="bkTaxRate" inputmode="decimal" autocomplete="off" value="${b && b.taxRate != null ? b.taxRate : 25}"></div>
-    <div class="fld" id="bkUnlockWrap"><label>Unlocks on (optional)</label><input type="date" id="bkUnlock" value="${b ? b.unlock || '' : ''}"></div>
+    <div class="fld" id="bkTaxWrap"><label>Tax rate on gains (%)</label><input id="bkTaxRate" inputmode="decimal" autocomplete="off" value="${b && b.taxRate != null ? b.taxRate : 25}"></div></div>
+    <div class="fld" id="bkUnlockWrap"><label id="bkUnlockLbl">Unlocks on (optional)</label><input type="date" id="bkUnlock" value="${b ? b.unlock || '' : ''}"></div>
     ${b ? '<div class="seg" id="bkMode" style="margin-top:16px"><button data-m="set">Set balance</button><button data-m="add">Add</button><button data-m="sub">Withdraw</button></div>' : ''}
+    <div class="note hide" id="bkEsppNote" style="margin:14px 2px 0">Put aside so far (₪). It counts as savings now, with no growth until the purchase.</div>
     <div class="amt"><span>₪</span><input id="bkAmt" inputmode="decimal" placeholder="0.00" autocomplete="off" value="${b ? fromC(b.bal) : ''}"></div>
     <div class="pv" id="bkPv"></div>
+    <div id="bkEspp" class="hide">
+      <div class="subh"><span>Share prices (USD)</span></div>
+      <div class="two">${e5f('e5Now', 'Price today ($)', e && e.priceNow)}${e5f('e5Offer', 'Price at period start ($)', e && e.offerPrice)}</div>
+      <div class="two">${e5f('e5Pred', 'Predicted at purchase ($)', e && e.predPrice, 'same as today')}${e5f('e5Sale', 'Predicted at sale ($)', e && e.predSale, 'same as purchase')}</div>
+      <div class="two">${e5f('e5Disc', 'Discount (%)', e && e.discount != null ? e.discount : 15)}${e5f('e5Buy', 'Purchase price ($)', e && e.buyOverride, 'auto')}</div>
+      <div class="seg" id="e5LB" style="margin-top:12px"><button data-l="1">With lookback</button><button data-l="0">No lookback</button></div>
+      <div class="subh"><span>Tax (editable)</span></div>
+      <div class="two">${e5f('e5TB', 'Income tax on discount (%)', e && e.taxBenefit != null ? e.taxBenefit : 35)}${e5f('e5TL', 'Bituach Leumi + health (%)', e && e.taxBL != null ? e.taxBL : 12.17)}</div>
+      ${e5f('e5TC', 'Capital gains after purchase (%)', e && e.taxCap != null ? e.taxCap : 25)}
+      <div class="subh"><span>Monthly plan (₪)</span></div>
+      <div id="e5Plan"></div>
+      <button class="btn" id="e5PlanAdd" style="margin-top:10px">+ Add a change</button>
+      <div class="note" style="margin-top:8px">Plans stay separate. They are never counted in your balances or goals.</div>
+      <div class="sumline" id="e5Sum"></div>
+      ${b ? `${pa > 0 && !logged ? `<button class="btn" id="bkLog" style="margin-top:12px;width:100%">Log this month's ${fmt(pa)}</button>` : ''}<button class="btn pri" id="bkRel" style="margin-top:12px;width:100%">Record purchase…</button>` : ''}
+    </div>
     ${hist ? '<div class="hist"><div style="border:0;font-weight:650;text-transform:uppercase;letter-spacing:.06em;font-size:12px"><span>Recent changes</span></div>' + hist + '</div>' : ''}
     <button class="save" id="bkSave">Save bucket</button>
     ${b ? '<button class="del" id="bkDel">Delete bucket</button>' : ''}`);
   const sync = () => {
+    const E = BK.kind === 'espp';
+    $$('#bkKind button').forEach(x => x.classList.toggle('on', x.dataset.k === BK.kind));
+    ['#bkTypeW', '#bkLock', '#bkRetW'].forEach(q => $(q).classList.toggle('hide', E));
+    $('#bkEspp').classList.toggle('hide', !E); $('#bkEsppNote').classList.toggle('hide', !E);
+    $('#bkUnlockLbl').textContent = E ? 'Purchase date (when it unlocks)' : 'Unlocks on (optional)';
     $$('#bkLock button').forEach(x => x.classList.toggle('on', (x.dataset.l === '1') === BK.locked));
-    $('#bkUnlockWrap').classList.toggle('hide', !BK.locked);
+    $('#bkUnlockWrap').classList.toggle('hide', !(BK.locked || E));
     $$('#bkTax button').forEach(x => x.classList.toggle('on', (x.dataset.x === '1') === BK.taxed));
     $('#bkTaxWrap').classList.toggle('hide', !BK.taxed);
+    $$('#e5LB button').forEach(x => x.classList.toggle('on', (x.dataset.l === '1') === BK.lb));
     $$('#bkMode button').forEach(x => x.classList.toggle('on', x.dataset.m === BK.mode));
     if (BK.id) { const v = parseAmt($('#bkAmt').value), nb = bkNewBal();
-      $('#bkPv').textContent = (BK.mode !== 'set' || (!isNaN(v) && nb !== BK.base)) && nb !== null ? `New balance ${fmt(nb)}${nb !== BK.base ? ' (' + (nb > BK.base ? '+' : '−') + fmt(nb - BK.base) + ')' : ''}` : ''; }
+      $('#bkPv').textContent = (BK.mode !== 'set' || (!isNaN(v) && nb !== BK.base)) && nb !== null ? `New balance ${fmt(nb)}${nb !== BK.base ? ' (' + (nb > BK.base ? '+' : '−') + fmt(Math.abs(nb - BK.base)) + ')' : ''}` : ''; }
+    if (E) drawE5();
   };
-  BK.sync = sync; sync();
-  $('#bkTax').onclick = e => { const x = e.target.closest('button'); if (x) { BK.taxed = x.dataset.x === '1'; sync(); } };
-  $('#bkLock').onclick = e => { const x = e.target.closest('button'); if (x) { BK.locked = x.dataset.l === '1'; sync(); } };
-  if ($('#bkMode')) $('#bkMode').onclick = e => { const x = e.target.closest('button'); if (!x) return; BK.mode = x.dataset.m; $('#bkAmt').value = BK.mode === 'set' ? fromC(BK.base) : ''; sync(); if (BK.mode !== 'set') $('#bkAmt').focus(); };
+  BK.sync = sync;
+  const drawPlan = () => {
+    $('#e5Plan').innerHTML = BK.plan.map((r, i) => `<div class="alloc" data-i="${i}"><div class="r1"><span class="note" style="flex:none">from</span><input type="month" data-pm value="${r.from || ''}" style="flex:1;width:auto;text-align:left"><input data-pa inputmode="decimal" placeholder="0.00" value="${esc(r.amt)}"><button class="xbtn" data-prm aria-label="Remove">×</button></div></div>`).join('');
+  };
+  drawPlan(); sync();
+  $('#e5Plan').onclick = ev => { const row = ev.target.closest('.alloc'); if (row && ev.target.closest('[data-prm]')) { BK.plan.splice(+row.dataset.i, 1); drawPlan(); drawE5(); } };
+  $('#e5Plan').oninput = ev => { const row = ev.target.closest('.alloc'); if (!row) return; const r = BK.plan[+row.dataset.i]; if (ev.target.matches('[data-pm]')) r.from = ev.target.value; else r.amt = ev.target.value; drawE5(); };
+  $('#e5PlanAdd').onclick = () => { const last = BK.plan[BK.plan.length - 1], d = new Date(); d.setMonth(d.getMonth() + 1); BK.plan.push({from: mkey(d), amt: last ? last.amt : ''}); drawPlan(); drawE5(); };
+  $$('#bkEspp input').forEach(i => { if (!i.matches('[data-pm],[data-pa]')) i.oninput = drawE5; });
+  $('#bkUnlock').oninput = () => BK.kind === 'espp' && drawE5();
+  if ($('#bkKind')) $('#bkKind').onclick = ev => { const x = ev.target.closest('button'); if (x) { BK.kind = x.dataset.k; if (BK.kind === 'espp') BK.locked = true; sync(); } };
+  $('#e5LB').onclick = ev => { const x = ev.target.closest('button'); if (x) { BK.lb = x.dataset.l === '1'; sync(); } };
+  $('#bkTax').onclick = ev => { const x = ev.target.closest('button'); if (x) { BK.taxed = x.dataset.x === '1'; sync(); } };
+  $('#bkLock').onclick = ev => { const x = ev.target.closest('button'); if (x) { BK.locked = x.dataset.l === '1'; sync(); } };
+  if ($('#bkMode')) $('#bkMode').onclick = ev => { const x = ev.target.closest('button'); if (!x) return; BK.mode = x.dataset.m; $('#bkAmt').value = BK.mode === 'set' ? fromC(BK.base) : ''; sync(); if (BK.mode !== 'set') $('#bkAmt').focus(); };
   $('#bkAmt').oninput = sync;
-  if ($('#bkChips')) $('#bkChips').onclick = e => { const x = e.target.closest('.chip'); if (x) $('#bkType').value = x.dataset.t; };
+  if ($('#bkChips')) $('#bkChips').onclick = ev => { const x = ev.target.closest('.chip'); if (x) $('#bkType').value = x.dataset.t; };
+  if ($('#bkLog')) $('#bkLog').onclick = () => {
+    const bb = S.sv.buckets.find(x => x.id === BK.id), kk = mkey(new Date()), a = planFor(bb.espp, kk); if (!(a > 0)) return;
+    bb.bal += a; (bb.log = bb.log || []).push({ts: Date.now(), date: todayISO(), delta: a, bal: bb.bal, plan: kk, note: 'Monthly plan'});
+    save(); closeModal(); renderAll(); toast('Logged ' + fmt(a) + ' · now ' + fmt(bb.bal));
+  };
+  if ($('#bkRel')) $('#bkRel').onclick = () => openRelease(BK.id);
   $('#bkSave').onclick = saveBucket;
   if ($('#bkDel')) $('#bkDel').onclick = deleteBucket;
+}
+function readE5() {
+  const n = (q, d) => { const s = $(q).value.trim(); if (s === '') return d; const v = parseFloat(s.replace(',', '.')); return isNaN(v) ? d : v; };
+  return {discount: n('#e5Disc', 15), priceNow: n('#e5Now', 0), offerPrice: n('#e5Offer', 0), predPrice: n('#e5Pred', 0), predSale: n('#e5Sale', 0), buyOverride: n('#e5Buy', 0), lookback: BK.lb,
+    taxBenefit: n('#e5TB', 35), taxBL: n('#e5TL', 12.17), taxCap: n('#e5TC', 25),
+    plan: BK.plan.filter(r => r.from && parseAmt(r.amt) > 0).map(r => ({from: r.from, amt: parseAmt(r.amt)})).sort((a, b) => a.from.localeCompare(b.from))};
+}
+function drawE5() {
+  const e = readE5(), nb = bkNewBal(), bal = nb == null ? BK.base : nb, tmp = {bal, espp: e, unlock: $('#bkUnlock').value}, c = esppCalc(tmp, bal);
+  const ms = esppMonths(tmp), planned = ms.reduce((t, k) => t + planFor(e, k), 0), c2 = planned > 0 ? esppCalc(tmp, bal + planned) : null;
+  $('#e5Sum').innerHTML = `Put aside so far <b>${fmt(bal)}</b>, no growth until purchase.<br>
+    ${c.buy ? `Purchase price about <b>$${c.buy.toFixed(2)}</b>${c.shares ? ` · about ${c.shares.toFixed(1)} shares` : ''}<br>` : ''}
+    Discount gain <b>+${fmt(c.benefit)}</b> · tax <b>−${fmt(c.taxB + c.taxC)}</b><br>
+    Est. after tax at sale <b>${fmt(c.net)}</b>${c.net > bal && bal > 0 ? ` (+${((c.net / bal - 1) * 100).toFixed(1)}%)` : ''}
+    ${c2 ? `<div class="note" style="margin-top:8px">Planned, not counted: ${fmt(planned)} more over ${ms.length} month${ms.length === 1 ? '' : 's'}. If it all arrives, about ${fmt(c2.net)} after tax.</div>` : ''}
+    ${!e.priceNow && !e.predPrice ? '<div class="note" style="margin-top:6px">Add a share price to estimate more precisely. Without one this uses just the discount.</div>' : ''}
+    <div class="note" style="margin-top:6px">${c.fx ? `Rate used: 1 USD = ₪${c.fx.toFixed(3)}. ` : ''}Shekel values don't depend on the rate unless it changes between purchase and sale.</div>`;
 }
 function bkNewBal() {
   const v = parseAmt($('#bkAmt').value);
@@ -887,8 +992,10 @@ function saveBucket() {
   const nb = bkNewBal(); if (nb === null) return shake($('.amt'));
   if (nb < 0) return toast("A balance can't go below zero");
   const num = (id, d) => { const v = parseFloat($(id).value.replace(',', '.')); return isNaN(v) ? d : v; };
-  const f = {name, type: $('#bkType').value.trim(), locked: BK.locked, unlock: BK.locked ? $('#bkUnlock').value : '',
-    ret: num('#bkRet', null), taxed: BK.taxed, taxRate: Math.min(100, Math.max(0, num('#bkTaxRate', 25)))};
+  const E = BK.kind === 'espp';
+  const f = E ? {name, type: 'ESPP', locked: true, unlock: $('#bkUnlock').value, ret: null, taxed: true, taxRate: 25, espp: readE5()}
+    : {name, type: $('#bkType').value.trim(), locked: BK.locked, unlock: BK.locked ? $('#bkUnlock').value : '',
+      ret: num('#bkRet', null), taxed: BK.taxed, taxRate: Math.min(100, Math.max(0, num('#bkTaxRate', 25)))};
   let b = BK.id ? S.sv.buckets.find(x => x.id === BK.id) : null;
   if (!b) { b = {id: uid(), bal: nb, log: [{ts: Date.now(), date: todayISO(), delta: nb, bal: nb}]}; S.sv.buckets.push(b); }
   else if (nb !== b.bal) { (b.log = b.log || []).push({ts: Date.now(), date: todayISO(), delta: nb - b.bal, bal: nb}); b.bal = nb; }
@@ -902,11 +1009,81 @@ function deleteBucket() {
   save(); closeModal(); renderAll(); toast('Bucket deleted');
 }
 
+/* ---- ESPP: record the purchase and move the money ---- */
+let RL = null;
+function openRelease(id) {
+  const b = S.sv.buckets.find(x => x.id === id), c = esppCalc(b), others = S.sv.buckets.filter(x => x.id !== id), e = b.espp || {};
+  if (!others.length) return toast('Add another bucket first to receive the money');
+  RL = {id, dest: [{bucket: others[0].id, amt: ''}], net: 0};
+  const fx = fxRate() || '';
+  openModal(`
+    <h3>Record purchase</h3>
+    <div class="note" style="margin:-4px 2px 4px">You put aside <b>${fmt(b.bal)}</b>. Enter what really happened.</div>
+    <div class="two">${e5f('rlBuy', 'Purchase price ($)', c.buy ? c.buy.toFixed(2) : '')}${e5f('rlFmv', 'Market price that day ($)', c.F || '')}</div>
+    <div class="two">${e5f('rlSale', 'Sale price ($)', c.Sp || '')}${e5f('rlFx1', 'USD→₪ on purchase day', fx)}</div>
+    ${e5f('rlFx2', 'USD→₪ on sale day', fx)}
+    <div class="two">${e5f('rlTB', 'Tax on discount (%)', +(c.tb).toFixed(2))}${e5f('rlTC', 'Tax on later gain (%)', c.tc)}</div>
+    ${e5f('rlNet', 'Actual after-tax amount (₪, optional)', '', 'use calculated')}
+    <div class="sumline" id="rlSum"></div>
+    <div class="subh"><span>Move it to</span></div>
+    <div id="rlDest"></div>
+    <button class="btn" id="rlAdd" style="margin-top:12px">+ Add another bucket</button>
+    <div class="subh"><span>Next period</span></div>
+    <div class="two"><div class="fld" style="margin-top:0"><label>Next purchase date</label><input type="date" id="rlNext"></div>${e5f('rlStart', 'Start price ($)', '')}</div>
+    <div class="note" style="margin-top:8px">Goals funded from this ESPP bucket follow the money to the buckets you pick, in proportion.</div>
+    <button class="save" id="rlGo">Confirm purchase</button>`);
+  const g = q => parseFloat(($(q).value || '').replace(',', '.')) || 0;
+  const calc = () => {
+    const buy = g('#rlBuy'), fmv = g('#rlFmv') || buy, sale = g('#rlSale') || fmv, f1 = g('#rlFx1'), f2 = g('#rlFx2') || f1;
+    if (!(buy > 0) || !(f1 > 0)) { RL.net = 0; return null; }
+    const shares = b.bal / 100 / f1 / buy, benefit = shares * Math.max(0, fmv - buy) * f1 * 100, gross = shares * sale * f2 * 100, cg = Math.max(0, shares * (sale - fmv) * f2 * 100);
+    const taxB = benefit * g('#rlTB') / 100, taxC = cg * g('#rlTC') / 100;
+    return {shares, gross: Math.round(gross), taxB: Math.round(taxB), taxC: Math.round(taxC), net: Math.round(gross - taxB - taxC)};
+  };
+  const netNow = () => { const o = parseAmt($('#rlNet').value), r = calc(); return o > 0 ? o : (r ? r.net : 0); };
+  const drawDest = () => {
+    $('#rlDest').innerHTML = RL.dest.map((d, i) => `<div class="alloc" data-i="${i}"><div class="r1"><select data-sel>${others.map(o => `<option value="${o.id}" ${o.id === d.bucket ? 'selected' : ''}>${esc(o.name)} · ${o.locked ? 'Locked' : 'Liquid'}</option>`).join('')}</select>
+      <input data-amt inputmode="decimal" placeholder="0.00" value="${esc(d.amt)}">${RL.dest.length > 1 ? '<button class="xbtn" data-rm aria-label="Remove">×</button>' : ''}</div>
+      <div class="r1" style="margin-top:8px"><div style="flex:1"></div><button class="fill" data-rest>The rest</button></div></div>`).join('');
+  };
+  const sum = () => {
+    const r = calc(), net = netNow(), moved = RL.dest.reduce((t, d) => t + (parseAmt(d.amt) || 0), 0);
+    $('#rlSum').innerHTML = (r ? `About ${r.shares.toFixed(1)} shares · sold for <b>${fmt(r.gross)}</b><br>Tax <b>−${fmt(r.taxB + r.taxC)}</b> · after tax <b>${fmt(r.net)}</b><br>` : '<span class="note">Enter the purchase price and rate to calculate.</span><br>')
+      + (net ? `<b>${fmt(net)}</b> to place · moving ${fmt(moved)}${moved > net ? ' <span class="wrc">(more than you have)</span>' : moved < net ? ` · ${fmt(net - moved)} not moved` : ''}` : '');
+  };
+  drawDest(); sum();
+  $('#mSheet').oninput = ev => { if (!$('#rlSum')) return; const row = ev.target.closest('#rlDest .alloc'); if (row && ev.target.matches('[data-amt]')) RL.dest[+row.dataset.i].amt = ev.target.value; sum(); };
+  $('#rlDest').onchange = ev => { const row = ev.target.closest('.alloc'); if (row && ev.target.matches('[data-sel]')) RL.dest[+row.dataset.i].bucket = ev.target.value; };
+  $('#rlDest').onclick = ev => { const row = ev.target.closest('.alloc'); if (!row) return; const i = +row.dataset.i;
+    if (ev.target.closest('[data-rm]')) { RL.dest.splice(i, 1); drawDest(); sum(); }
+    if (ev.target.closest('[data-rest]')) { const other = RL.dest.reduce((t, d, k) => k === i ? t : t + (parseAmt(d.amt) || 0), 0); RL.dest[i].amt = fromC(Math.max(0, netNow() - other)); drawDest(); sum(); } };
+  $('#rlAdd').onclick = () => { const used = new Set(RL.dest.map(d => d.bucket)), nx = others.find(o => !used.has(o.id)); if (!nx) return toast('All buckets are already listed'); RL.dest.push({bucket: nx.id, amt: ''}); drawDest(); };
+  $('#rlGo').onclick = () => {
+    const net = netNow(), dest = RL.dest.map(d => ({bucket: d.bucket, amt: parseAmt(d.amt) || 0})).filter(d => d.amt > 0), moved = dest.reduce((t, d) => t + d.amt, 0);
+    if (!(net > 0)) return toast('Enter the purchase price and rate first');
+    if (!moved) return toast('Choose where the money goes');
+    if (moved > net + 100) return toast('You are moving more than the after-tax amount');
+    const old = b.bal, rg = resolveAll(), bm = bucketMap();
+    S.sv.goals.forEach((gl, gi) => {
+      const a = gl.alloc.find(x => x.bucket === b.id); if (!a) return;
+      const C = rg[gi].alloc.find(x => x.bucket === b.id).amt;
+      gl.alloc = gl.alloc.filter(x => x.bucket !== b.id);
+      if (C > 0 && old > 0) dest.forEach(d => { const v = Math.round(C / old * d.amt); if (v <= 0) return;
+        const ex = gl.alloc.find(x => x.bucket === d.bucket); if (ex) { if (!ex.all) ex.amt += v; } else gl.alloc.push({bucket: d.bucket, amt: v}); });
+    });
+    const day = todayISO(), now = Date.now();
+    dest.forEach(d => { const t = bm[d.bucket]; t.bal += d.amt; (t.log = t.log || []).push({ts: now, date: day, delta: d.amt, bal: t.bal, note: 'From ESPP purchase'}); });
+    (b.log = b.log || []).push({ts: now, date: day, delta: -old, bal: 0, note: 'Purchase recorded'});
+    b.bal = 0; b.unlock = $('#rlNext').value || ''; b.espp = Object.assign({}, e, {offerPrice: g('#rlStart') || g('#rlFmv') || e.offerPrice || 0, priceNow: g('#rlFmv') || e.priceNow || 0, predPrice: 0, predSale: 0, buyOverride: 0});
+    save(); closeModal(); renderAll(); toast('Purchase recorded · ' + fmt(moved) + ' moved');
+  };
+}
+
 /* ---- goal sheet ---- */
 let GD = null;
 function openGoal(id) {
   const g = id ? S.sv.goals.find(x => x.id === id) : null;
-  GD = {id: g ? g.id : null, alloc: (g ? g.alloc : []).map(a => ({bucket: a.bucket, amt: fromC(a.amt)}))};
+  GD = {id: g ? g.id : null, alloc: (g ? g.alloc : []).map(a => ({bucket: a.bucket, amt: fromC(a.amt), all: !!a.all}))};
   openModal(`
     <h3>${g ? 'Edit goal' : 'New goal'}</h3>
     <div class="fld" style="margin-top:0"><label>Goal name</label><input id="glName" autocomplete="off" placeholder="e.g. New roof" value="${g ? esc(g.name) : ''}"></div>
@@ -939,12 +1116,13 @@ function drawAllocs() {
   const B = S.sv.buckets;
   $('#glAllocs').innerHTML = GD.alloc.length ? GD.alloc.map((a, i) => `<div class="alloc" data-i="${i}">
     <div class="r1"><select data-sel>${B.map(b => `<option value="${b.id}" ${b.id === a.bucket ? 'selected' : ''}>${esc(b.name)} · ${b.locked ? 'Locked' : 'Liquid'}</option>`).join('')}</select>
-    <input data-amt inputmode="decimal" placeholder="0.00" value="${esc(a.amt)}"><button class="xbtn" data-rm aria-label="Remove">×</button></div>
-    <div class="r1" style="margin-top:8px"><div class="hint" data-hint style="flex:1;margin:0"></div><button class="fill" data-fill>Fill</button></div></div>`).join('')
+    <input data-amt inputmode="decimal" placeholder="0.00" value="${esc(a.amt)}" ${a.all ? 'disabled' : ''}><button class="xbtn" data-rm aria-label="Remove">×</button></div>
+    <div class="r1" style="margin-top:8px"><div class="hint" data-hint style="flex:1;margin:0"></div>${a.all ? '' : '<button class="fill" data-fill>Fill</button>'}<button class="fill" data-all>${a.all ? '✓ All of it' : 'All of it'}</button></div></div>`).join('')
     : '<div class="note" style="padding:4px 4px 0">Choose which buckets pay for this goal. You can split a goal across several, and a bucket across several goals.</div>';
   const m = $('#glAllocs');
   m.onclick = e => { const row = e.target.closest('.alloc'); if (!row) return; const i = +row.dataset.i;
     if (e.target.closest('[data-rm]')) { GD.alloc.splice(i, 1); drawAllocs(); }
+    if (e.target.closest('[data-all]')) { GD.alloc[i].all = !GD.alloc[i].all; if (!GD.alloc[i].all) GD.alloc[i].amt = ''; drawAllocs(); }
     if (e.target.closest('[data-fill]')) {
       const bid = GD.alloc[i].bucket, bm = bucketMap(), date = $('#glDate').value, tg = gdTarget();
       const got = GD.alloc.reduce((t, x, k) => k === i ? t : t + (parseAmt(x.amt) || 0) * (bm[x.bucket] ? growth(bm[x.bucket], date).factor : 1), 0);
@@ -955,7 +1133,9 @@ function drawAllocs() {
   drawHints(); drawSum();
 }
 function drawHints() {
-  $$('#glAllocs .alloc').forEach((row, i) => { const a = GD.alloc[i], left = availFor(a.bucket, i) - (parseAmt(a.amt) || 0), h = $('[data-hint]', row);
+  $$('#glAllocs .alloc').forEach((row, i) => { const a = GD.alloc[i], h = $('[data-hint]', row);
+    if (a.all) { a.amt = fromC(Math.max(0, availFor(a.bucket, i))); $('[data-amt]', row).value = a.amt; h.textContent = 'Takes whatever this bucket holds, so it grows with it'; h.classList.remove('bad'); return; }
+    const left = availFor(a.bucket, i) - (parseAmt(a.amt) || 0);
     h.textContent = left < 0 ? `Over by ${fmt(-left)} in this bucket` : `${fmt(left)} spare left in this bucket`; h.classList.toggle('bad', left < 0); });
 }
 function drawSum() {
@@ -978,12 +1158,35 @@ function drawSum() {
 function saveGoal() {
   const name = $('#glName').value.trim(); if (!name) { $('#glName').focus(); return shake($('#glName')); }
   const target = gdTarget(); if (!(target > 0)) { $('#glTarget').focus(); return shake($('#glTarget')); }
-  const merged = {}; GD.alloc.forEach(a => { const v = parseAmt(a.amt); if (a.bucket && v > 0) merged[a.bucket] = (merged[a.bucket] || 0) + v; });
-  const alloc = Object.entries(merged).map(([bucket, amt]) => ({bucket, amt}));
+  const merged = {}, allB = new Set();
+  GD.alloc.forEach(a => { if (!a.bucket) return; if (a.all) { allB.add(a.bucket); return; } const v = parseAmt(a.amt); if (v > 0) merged[a.bucket] = (merged[a.bucket] || 0) + v; });
+  const alloc = [...allB].map(bucket => ({bucket, amt: 0, all: true})).concat(Object.entries(merged).filter(([bk]) => !allB.has(bk)).map(([bucket, amt]) => ({bucket, amt})));
   const f = {name, target, date: $('#glDate').value, alloc};
   if (GD.id) Object.assign(S.sv.goals.find(x => x.id === GD.id), f); else S.sv.goals.push({id: uid(), ...f});
   save(); closeModal(); renderAll(); svView = 'goals'; renderSavings(); toast('Saved goal ' + name);
 }
+
+/* ---------- exchange rate ---------- */
+async function fetchFx(force) {
+  if (!force && S.fx && S.fx.rate && Date.now() - S.fx.ts < 6 * 36e5) return true;
+  try {
+    const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 8000);
+    const r = await fetch('https://api.frankfurter.dev/v2/rate/usd/ils', {signal: ctl.signal}); clearTimeout(t);
+    const j = await r.json(); if (!(j.rate > 0)) throw 0;
+    S.fx = {rate: j.rate, date: j.date, ts: Date.now(), override: (S.fx && S.fx.override) || 0}; save(); renderFx(); renderSavings(); return true;
+  } catch (e) { return false; }
+}
+function renderFx() {
+  const el = $('#fxInfo'); if (!el) return; const f = S.fx;
+  el.textContent = !f || !fxRate() ? 'Not fetched yet. It needs an internet connection.' : `1 USD = ₪${fxRate().toFixed(4)}${f.override ? ' (set by you)' : ' · ' + fmtDate(f.date)}`;
+  $('#fxSet').textContent = f && f.override ? 'Use live rate' : 'Set manually';
+}
+$('#fxRefresh').onclick = async () => toast((await fetchFx(true)) ? 'Rate updated' : "Couldn't reach the rate service");
+$('#fxSet').onclick = () => {
+  if (S.fx && S.fx.override) { S.fx.override = 0; save(); renderFx(); renderSavings(); return; }
+  const v = parseFloat((prompt('USD → ₪ rate', fxRate() || '') || '').replace(',', '.'));
+  if (v > 0) { S.fx = Object.assign(S.fx || {rate: 0, date: '', ts: 0}, {override: v}); save(); renderFx(); renderSavings(); }
+};
 
 /* ---------- install + SW ---------- */
 let deferred;
@@ -1011,6 +1214,7 @@ applyTheme();
 renderAll();
 go(['home', 'savings', 'history', 'settings'].includes(S.ui.tab) ? S.ui.tab : 'home');
 if (S.pin) lockNow();
+fetchFx();
 window.__maaser = { totals, get state() { return S; } };
 })();
 </script>
