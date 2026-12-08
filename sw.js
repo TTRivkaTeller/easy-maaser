@@ -1,4 +1,4 @@
-const CACHE = 'maaser-v18';
+const CACHE = 'maaser-v19';
 const FILES = ['./', 'index.html', 'manifest.json', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png'];
 
 self.addEventListener('install', e => {

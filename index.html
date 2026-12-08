@@ -1093,6 +1093,7 @@ function openGoal(id) {
     <div id="glAllocs"></div>
     <button class="btn" id="glAdd" style="margin-top:12px">+ Add funding</button>
     <div class="sumline" id="glSum"></div>
+    ${g ? '<button class="btn" id="glSpend" style="margin-top:14px;width:100%">Spend from this goal…</button>' : ''}
     <button class="save" id="glSave">Save goal</button>
     ${g ? '<button class="del" id="glDel">Delete goal</button>' : ''}`);
   drawAllocs();
@@ -1104,6 +1105,7 @@ function openGoal(id) {
   };
   ['#glTarget', '#glDate'].forEach(q => { $(q).oninput = () => drawSum(); });
   $('#glSave').onclick = saveGoal;
+  if ($('#glSpend')) $('#glSpend').onclick = () => openSpend(GD.id);
   if ($('#glDel')) $('#glDel').onclick = () => { if (!confirm('Delete this goal?')) return; S.sv.goals = S.sv.goals.filter(x => x.id !== GD.id); save(); closeModal(); renderAll(); toast('Goal deleted'); };
 }
 const gdTarget = () => { const t = parseAmt($('#glTarget').value); return isNaN(t) ? 0 : t; };
@@ -1115,7 +1117,7 @@ function availFor(bid, rowIdx) {
 function drawAllocs() {
   const B = S.sv.buckets;
   $('#glAllocs').innerHTML = GD.alloc.length ? GD.alloc.map((a, i) => `<div class="alloc" data-i="${i}">
-    <div class="r1"><select data-sel>${B.map(b => `<option value="${b.id}" ${b.id === a.bucket ? 'selected' : ''}>${esc(b.name)} · ${b.locked ? 'Locked' : 'Liquid'}</option>`).join('')}</select>
+    <div class="r1"><select data-sel>${B.map(b => `<option value="${b.id}" ${b.id === a.bucket ? 'selected' : ''}>${esc(b.name)} · ${b.locked ? 'Locked' : 'Liquid'} · ${fmt(Math.max(0, availFor(b.id, i)))} left</option>`).join('')}</select>
     <input data-amt inputmode="decimal" placeholder="0.00" value="${esc(a.amt)}" ${a.all ? 'disabled' : ''}><button class="xbtn" data-rm aria-label="Remove">×</button></div>
     <div class="r1" style="margin-top:8px"><div class="hint" data-hint style="flex:1;margin:0"></div>${a.all ? '' : '<button class="fill" data-fill>Fill</button>'}<button class="fill" data-all>${a.all ? '✓ All of it' : 'All of it'}</button></div></div>`).join('')
     : '<div class="note" style="padding:4px 4px 0">Choose which buckets pay for this goal. You can split a goal across several, and a bucket across several goals.</div>';
@@ -1134,6 +1136,7 @@ function drawAllocs() {
 }
 function drawHints() {
   $$('#glAllocs .alloc').forEach((row, i) => { const a = GD.alloc[i], h = $('[data-hint]', row);
+    $$('option', row).forEach(o => { const b = S.sv.buckets.find(x => x.id === o.value); if (b) o.textContent = `${b.name} · ${b.locked ? 'Locked' : 'Liquid'} · ${fmt(Math.max(0, availFor(b.id, i)))} left`; });
     if (a.all) { a.amt = fromC(Math.max(0, availFor(a.bucket, i))); $('[data-amt]', row).value = a.amt; h.textContent = 'Takes whatever this bucket holds, so it grows with it'; h.classList.remove('bad'); return; }
     const left = availFor(a.bucket, i) - (parseAmt(a.amt) || 0);
     h.textContent = left < 0 ? `Over by ${fmt(-left)} in this bucket` : `${fmt(left)} spare left in this bucket`; h.classList.toggle('bad', left < 0); });
@@ -1164,6 +1167,62 @@ function saveGoal() {
   const f = {name, target, date: $('#glDate').value, alloc};
   if (GD.id) Object.assign(S.sv.goals.find(x => x.id === GD.id), f); else S.sv.goals.push({id: uid(), ...f});
   save(); closeModal(); renderAll(); svView = 'goals'; renderSavings(); toast('Saved goal ' + name);
+}
+
+/* ---- spend from a goal ---- */
+let SP = null;
+function openSpend(id) {
+  const g = S.sv.goals.find(x => x.id === id), rg = resolveAll().find(x => x.id === id), B = S.sv.buckets;
+  if (!B.length) return toast('Add a bucket first');
+  const funded = rg.alloc.filter(a => a.amt > 0);
+  SP = {id, rows: (funded.length ? funded : [{bucket: B[0].id}]).map(a => ({bucket: a.bucket, amt: ''})), w: Object.fromEntries(funded.map(a => [a.bucket, a.amt]))};
+  openModal(`
+    <h3>Spend from goal</h3>
+    <div class="note" style="margin:-4px 2px 4px">${esc(g.name)} · target ${fmt(g.target)}</div>
+    <div class="fld"><label>Amount spent (₪)</label><input id="spTot" inputmode="decimal" placeholder="0.00" autocomplete="off"></div>
+    <div class="subh"><span>Paid from</span><button class="fill" id="spSplit">Split by funding</button></div>
+    <div id="spRows"></div>
+    <button class="btn" id="spAdd" style="margin-top:12px">+ Add fund</button>
+    <div class="sumline" id="spSum"></div>
+    <button class="save" id="spGo">Confirm spend</button>`);
+  const tot = () => { const v = parseAmt($('#spTot').value); return isNaN(v) ? 0 : v; };
+  const draw = () => {
+    $('#spRows').innerHTML = SP.rows.map((r, i) => `<div class="alloc" data-i="${i}"><div class="r1"><select data-sel>${B.map(b => `<option value="${b.id}" ${b.id === r.bucket ? 'selected' : ''}>${esc(b.name)} · ${b.locked ? 'Locked' : 'Liquid'} · ${fmt(b.bal)} in it</option>`).join('')}</select>
+      <input data-amt inputmode="decimal" placeholder="0.00" value="${esc(r.amt)}">${SP.rows.length > 1 ? '<button class="xbtn" data-rm aria-label="Remove">×</button>' : ''}</div></div>`).join('');
+  };
+  const sum = () => {
+    const t = tot(), paid = SP.rows.reduce((s, r) => s + (parseAmt(r.amt) || 0), 0), bm = bucketMap(), over = [];
+    const per = {}; SP.rows.forEach(r => per[r.bucket] = (per[r.bucket] || 0) + (parseAmt(r.amt) || 0));
+    Object.entries(per).forEach(([b, v]) => { if (bm[b] && v > bm[b].bal) over.push(`${esc(bm[b].name)} only has ${fmt(bm[b].bal)}`); });
+    const left = g.target - t;
+    $('#spSum').innerHTML = `Paid from funds <b>${fmt(paid)}</b> of <b>${fmt(t)}</b>${t && paid !== t ? ` · <span class="wrc">${paid < t ? fmt(t - paid) + ' still to assign' : fmt(paid - t) + ' too much'}</span>` : ''}<br>
+      <span class="note">${t ? (left > 0 ? `Goal target becomes ${fmt(left)}.` : 'This covers the whole goal, so the goal will be removed.') : 'The goal target is reduced by what you spend.'}</span>${over.map(o => `<div class="wr">${o}</div>`).join('')}`;
+  };
+  draw(); sum();
+  $('#spTot').oninput = sum;
+  $('#spRows').oninput = ev => { const row = ev.target.closest('.alloc'); if (row && ev.target.matches('[data-amt]')) { SP.rows[+row.dataset.i].amt = ev.target.value; sum(); } };
+  $('#spRows').onchange = ev => { const row = ev.target.closest('.alloc'); if (row && ev.target.matches('[data-sel]')) { SP.rows[+row.dataset.i].bucket = ev.target.value; sum(); } };
+  $('#spRows').onclick = ev => { const row = ev.target.closest('.alloc'); if (row && ev.target.closest('[data-rm]')) { SP.rows.splice(+row.dataset.i, 1); draw(); sum(); } };
+  $('#spAdd').onclick = () => { const used = new Set(SP.rows.map(r => r.bucket)), nx = B.find(b => !used.has(b.id)); if (!nx) return toast('All buckets are already listed'); SP.rows.push({bucket: nx.id, amt: ''}); draw(); sum(); };
+  $('#spSplit').onclick = () => {
+    const t = tot(); if (!t) return shake($('#spTot'));
+    const ws = SP.rows.map(r => SP.w[r.bucket] || 0), W = ws.reduce((a, b) => a + b, 0); let used = 0;
+    SP.rows.forEach((r, i) => { const v = i === SP.rows.length - 1 ? t - used : Math.round(t * (W ? ws[i] / W : 1 / SP.rows.length)); used += v; r.amt = fromC(Math.max(0, v)); });
+    draw(); sum();
+  };
+  $('#spGo').onclick = () => {
+    const t = tot(), per = {}; SP.rows.forEach(r => per[r.bucket] = (per[r.bucket] || 0) + (parseAmt(r.amt) || 0));
+    const paid = Object.values(per).reduce((a, b) => a + b, 0), bm = bucketMap();
+    if (!(t > 0)) return shake($('#spTot'));
+    if (paid !== t) return toast('The funds must add up to the amount spent');
+    for (const [b, v] of Object.entries(per)) if (v > bm[b].bal) return toast(bm[b].name + ' does not have enough');
+    const day = todayISO(), now = Date.now();
+    Object.entries(per).forEach(([b, v]) => { if (v <= 0) return; const bk = bm[b]; bk.bal -= v; (bk.log = bk.log || []).push({ts: now, date: day, delta: -v, bal: bk.bal, note: 'Spent: ' + g.name});
+      const a = g.alloc.find(x => x.bucket === b && !x.all); if (a) { a.amt = Math.max(0, a.amt - v); if (!a.amt) g.alloc = g.alloc.filter(x => x !== a); } });
+    g.target -= t;
+    const done = g.target <= 0; if (done) S.sv.goals = S.sv.goals.filter(x => x.id !== g.id);
+    save(); closeModal(); renderAll(); toast(done ? 'Goal fully spent and removed' : 'Spent ' + fmt(t) + ' · target now ' + fmt(g.target));
+  };
 }
 
 /* ---------- exchange rate ---------- */
