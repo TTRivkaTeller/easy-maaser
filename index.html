@@ -503,6 +503,7 @@ document.addEventListener('click', e => {
   const mvb = e.target.closest('[data-mv]'); if (mvb) return moveGoal(mvb.dataset.gid, mvb.dataset.mv);
   const a2 = e.target.closest('[data-a2]'); if (a2) return goalsAct(a2.dataset.a2);
   const bk = e.target.closest('[data-bk]'); if (bk) return openBucket(bk.dataset.bk);
+  const spb = e.target.closest('[data-spend]'); if (spb) return openSpend(spb.dataset.spend);
   const gl = e.target.closest('[data-gl]'); if (gl) return openGoal(gl.dataset.gl);
   const r = e.target.closest('.row[data-id]'); if (r) return openSheet(S.entries.find(x => x.id === r.dataset.id));
   const a = e.target.closest('[data-act]'); if (a) return act(a.dataset.act);
@@ -865,7 +866,8 @@ function goalsHTML(c) {
       ${fut && f.funded > 0 && !f.hasRet ? '<div class="rs">Add returns to your buckets to project growth</div>' : ''}
       ${!fut ? '<div class="rs">Add a date to project growth</div>' : ''}
       ${g.alloc.some(a => a.all) ? `<div class="rs">Takes all of ${g.alloc.filter(a => a.all).map(a => esc((bm[a.bucket] || {}).name || '')).join(', ')}, so it grows with it</div>` : ''}
-      ${f.warn.map(w => `<div class="wr">${esc(w)}</div>`).join('')}</div>${mv}</li>`;
+      ${f.warn.map(w => `<div class="wr">${esc(w)}</div>`).join('')}
+      ${reorder ? '' : `<button class="fill" data-spend="${g.id}" style="margin-top:10px">Spend from goal</button>`}</div>${mv}</li>`;
   }).join('') + '</ul>';
 }
 $('#svSeg').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; svView = b.dataset.v; S.ui.sv = svView; reorder = false; save(); renderSavings(); });
@@ -1089,11 +1091,11 @@ function openGoal(id) {
     <div class="fld" style="margin-top:0"><label>Goal name</label><input id="glName" autocomplete="off" placeholder="e.g. New roof" value="${g ? esc(g.name) : ''}"></div>
     <div class="two"><div class="fld"><label>Target (₪, value at the date)</label><input id="glTarget" inputmode="decimal" placeholder="0.00" value="${g ? fromC(g.target) : ''}"></div>
     <div class="fld"><label>Target date (optional)</label><input type="date" id="glDate" value="${g ? g.date || '' : ''}"></div></div>
+    ${g ? '<button class="btn" id="glSpend" style="margin-top:14px;width:100%">Spend from this goal…</button>' : ''}
     <div class="subh" style="margin-top:22px"><span>Funded from</span></div>
     <div id="glAllocs"></div>
     <button class="btn" id="glAdd" style="margin-top:12px">+ Add funding</button>
     <div class="sumline" id="glSum"></div>
-    ${g ? '<button class="btn" id="glSpend" style="margin-top:14px;width:100%">Spend from this goal…</button>' : ''}
     <button class="save" id="glSave">Save goal</button>
     ${g ? '<button class="del" id="glDel">Delete goal</button>' : ''}`);
   drawAllocs();
