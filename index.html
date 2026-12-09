@@ -1269,9 +1269,9 @@ function openSpend(id) {
   };
 }
 
-/* ---------- Google Drive sync (hidden app folder, only this app can see it) ---------- */
+/* ---------- Google Drive sync (visible 'Maaser backups' folder; the app can only touch files it created) ---------- */
 const GD_CLIENT = '';   // public OAuth client ID (not a secret); can also be pasted in Settings
-const GD_SCOPE = 'https://www.googleapis.com/auth/drive.appdata', GAPI = 'https://www.googleapis.com';
+const GD_SCOPE = 'https://www.googleapis.com/auth/drive.file', GAPI = 'https://www.googleapis.com';
 const gdClient = () => (S.gdrive && S.gdrive.client) || GD_CLIENT;
 let gTok = null; try { gTok = JSON.parse(localStorage.getItem('maaser.gtok')); } catch (e) {}
 const tokOk = () => gTok && gTok.exp > Date.now() + 60000;
@@ -1294,14 +1294,23 @@ function getToken(prompt) {   // must be called straight from a tap when a sign-
 }
 async function gapi(url, o = {}) {
   const r = await fetch(url, {...o, headers: {...(o.headers || {}), Authorization: 'Bearer ' + gTok.t}});
-  if (r.status === 401) { gTok = null; localStorage.removeItem('maaser.gtok'); throw new Error('auth'); }
+  if (r.status === 401 || r.status === 403) { gTok = null; gdFolder = null; localStorage.removeItem('maaser.gtok'); throw new Error('auth'); }
   if (!r.ok) throw new Error('http ' + r.status); return r;
 }
-const gdList = async () => ((await (await gapi(GAPI + '/drive/v3/files?spaces=appDataFolder&pageSize=200&fields=files(id,name,modifiedTime)')).json()).files || []);
+const FOLDER = 'application/vnd.google-apps.folder';
+let gdFolder = null;
+const gdQuery = async q => ((await (await gapi(GAPI + '/drive/v3/files?pageSize=200&fields=files(id,name,mimeType,modifiedTime)&q=' + encodeURIComponent(q))).json()).files || []);
+async function gdList() {
+  if (!gdFolder) {
+    const f = (await gdQuery(`name='Maaser backups' and mimeType='${FOLDER}' and trashed=false`)).find(x => x.mimeType === FOLDER && x.name === 'Maaser backups');
+    gdFolder = f ? f.id : (await (await gapi(GAPI + '/drive/v3/files?fields=id', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({name: 'Maaser backups', mimeType: FOLDER})})).json()).id;
+  }
+  return (await gdQuery(`'${gdFolder}' in parents and trashed=false`)).filter(x => x.mimeType !== FOLDER);
+}
 async function gdWrite(name, json, files) {
   const f = files.find(x => x.name === name);
   if (f) return gapi(`${GAPI}/upload/drive/v3/files/${f.id}?uploadType=media`, {method: 'PATCH', headers: {'Content-Type': 'application/json'}, body: json});
-  const b = 'mb' + Date.now(), body = `--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify({name, parents: ['appDataFolder']})}\r\n--${b}\r\nContent-Type: application/json\r\n\r\n${json}\r\n--${b}--`;
+  const b = 'mb' + Date.now(), body = `--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify({name, parents: [gdFolder]})}\r\n--${b}\r\nContent-Type: application/json\r\n\r\n${json}\r\n--${b}--`;
   files.push(await (await gapi(GAPI + '/upload/drive/v3/files?uploadType=multipart&fields=id,name', {method: 'POST', headers: {'Content-Type': 'multipart/related; boundary=' + b}, body})).json());
 }
 function gdMark(p) { S.gdrive.pending = p; if (!p) S.gdrive.last = Date.now(); saveLocal(); renderGd(); if ($('#v-home').classList.contains('on')) renderAll(); }
@@ -1311,7 +1320,7 @@ async function gdPush() {
   gdBusy = true;
   try {
     const files = await gdList(), json = JSON.stringify(S);
-    await gdWrite('maaser.json', json, files); await gdWrite('maaser-' + todayISO() + '.json', json, files);
+    await gdWrite('maaser-latest.json', json, files); await gdWrite('maaser-' + todayISO() + '.json', json, files);
     files.filter(f => /^maaser-\d{4}-/.test(f.name)).sort((a, b) => a.name.localeCompare(b.name)).slice(0, -30)
       .forEach(f => gapi(GAPI + '/drive/v3/files/' + f.id, {method: 'DELETE'}).catch(() => {}));
     gdBusy = false; gdMark(false);
@@ -1332,7 +1341,7 @@ async function gdConnect() {
   if (!(await getToken('consent'))) return toast("Couldn't sign in to Google");
   S.gdrive = Object.assign(S.gdrive || {}, {on: true});
   try {
-    const files = await gdList(), main = files.find(f => f.name === 'maaser.json');
+    const files = await gdList(), main = files.find(f => f.name === 'maaser-latest.json');
     if (main) {
       const remote = JSON.parse(await (await gapi(`${GAPI}/drive/v3/files/${main.id}?alt=media`)).text());
       const when = remote.savedAt ? new Date(remote.savedAt).toLocaleString('en-GB', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'}) : 'earlier';
@@ -1353,8 +1362,8 @@ function gdOff() {
 function renderGd() {
   const el = $('#gdInfo'); if (!el) return; const g = S.gdrive || {};
   const t = g.last ? new Date(g.last).toLocaleString('en-GB', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'}) : '';
-  el.textContent = !g.on ? 'Off. Turn on to keep a copy in a private folder of your Google Drive, saved on every change. Only this app can see it.'
-    : g.pending ? 'On. Some changes are waiting to be saved — tap Sync now.' : 'On. Last saved ' + (t || 'just now') + '. Keeps a daily copy for 30 days.';
+  el.textContent = !g.on ? 'Off. Turn on to save a copy to a "Maaser backups" folder in your Google Drive on every change. The app can only touch files it created there.'
+    : g.pending ? 'On. Some changes are waiting to be saved — tap Sync now.' : 'On. Last saved ' + (t || 'just now') + ' to "Maaser backups" in your Drive, with a daily copy for 30 days.';
   $('#gdBtns').innerHTML = g.on ? '<button class="btn pri" data-act="gsync">Sync now</button><button class="btn" data-act="goff">Turn off</button>' : '<button class="btn pri" data-act="gon">Connect Google Drive</button>';
 }
 
