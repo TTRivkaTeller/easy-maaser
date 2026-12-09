@@ -278,6 +278,11 @@ ul.list{list-style:none;margin:0;padding:0;background:var(--card);border-radius:
       </div>
       <input type="file" id="file" accept="application/json,.json" class="hide">
     </div>
+    <div class="card set rise" style="--d:1">
+      <h4>Google Drive sync</h4>
+      <p id="gdInfo"></p>
+      <div class="btns" id="gdBtns"></div>
+    </div>
     <div class="card set rise" style="--d:2">
       <h4>Opening balances</h4>
       <p>Where things stood before the first entry in History. Change only if you need to correct the start.</p>
@@ -379,8 +384,9 @@ function load() {
 /* second copy in IndexedDB: latest + one per day for 30 days */
 const idb = () => new Promise((res, rej) => { const r = indexedDB.open('maaser-safe', 1);
   r.onupgradeneeded = () => r.result.createObjectStore('snap'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+const isEmptyState = s => !(s.entries || []).length && !((s.sv && s.sv.buckets) || []).length && !s.openingOwed && !s.openingPot;
 async function snapPut(json) {
-  if (!S.entries.length && !(S.sv && S.sv.buckets.length) && !S.openingOwed && !S.openingPot) return;   // never let an empty state replace a good copy
+  if (isEmptyState(S)) return;   // never let an empty state replace a good copy
   try { const db = await idb(), tx = db.transaction('snap', 'readwrite'), st = tx.objectStore('snap');
     st.put({ts: Date.now(), json}, 'latest'); st.put({ts: Date.now(), json}, 'day-' + todayISO());
     const keys = await new Promise(r => { const q = st.getAllKeys(); q.onsuccess = () => r(q.result); });
@@ -390,7 +396,8 @@ async function snapGet() {
   try { const db = await idb(); return await new Promise(r => { const q = db.transaction('snap').objectStore('snap').get('latest'); q.onsuccess = () => r(q.result); q.onerror = () => r(null); }); } catch (e) { return null; }
 }
 var snapT;
-function save() {
+function save() { S.savedAt = Date.now(); saveLocal(); if (typeof gdSchedule === 'function') gdSchedule(); }
+function saveLocal() {
   const json = JSON.stringify(S);
   try { localStorage.setItem(KEY, json); } catch (e) { toast('Could not save — storage full?'); }
   clearTimeout(snapT); snapT = setTimeout(() => snapPut(json), 400);
@@ -464,8 +471,9 @@ function renderHome() {
   let n = '';
   const days = (Date.now() - new Date(S.created + 'T12:00:00')) / 864e5;
   const fresh = !S.entries.length && !S.openingOwed && !S.openingPot;
-  if (fresh) n = `<div class="card nudge"><span>Fresh start. Restore your starting backup, or enter opening balances.</span><button data-go="settings">Settings</button></div>`;
-  else if (days > 3 && (!S.lastBackup || (Date.now() - S.lastBackup) / 864e5 > 30)) n = `<div class="card nudge"><span>${S.lastBackup ? 'It has been a while since your last backup.' : 'You have not saved a backup yet.'}</span><button data-act="backup">Back up</button></div>`;
+  if (S.gdrive && S.gdrive.on && S.gdrive.pending) n = `<div class="card nudge"><span>Some changes aren't saved to Google Drive yet.</span><button data-act="gsync">Sync now</button></div>`;
+  else if (fresh) n = `<div class="card nudge"><span>Fresh start. Restore your starting backup, or enter opening balances.</span><button data-go="settings">Settings</button></div>`;
+  else if (days > 3 && !(S.gdrive && S.gdrive.on) && (!S.lastBackup || (Date.now() - S.lastBackup) / 864e5 > 30)) n = `<div class="card nudge"><span>${S.lastBackup ? 'It has been a while since your last backup.' : 'You have not saved a backup yet.'}</span><button data-act="backup">Back up</button></div>`;
   $('#nudge').innerHTML = n;
 }
 let histView = (S.ui && S.ui.hist) || 'maaser';
@@ -502,7 +510,7 @@ function renderHistory() {
   $('#histList').innerHTML = html;
 }
 function renderSettings() {
-  renderFx();
+  renderFx(); renderGd(); if (gdClient()) loadGis().catch(() => {});
   $('#pinInfo').textContent = S.pin ? (S.bio ? 'On: fingerprint or phone lock, with your PIN as backup. The app locks when you open it and after a minute away.' : 'PIN is on. The app locks when you open it and after a minute away.') : 'Off. Anyone who picks up your phone could open the app.';
   $('#pinBtns').innerHTML = (S.pin
     ? '<button class="btn" data-act="pin">Change PIN</button><button class="btn warn" data-act="pinoff">Turn off</button>'
@@ -675,6 +683,9 @@ $('#wipe').onclick = () => {
   localStorage.removeItem(KEY); S = { v:1, created: todayISO(), openingOwed:0, openingPot:0, lastBackup:null, pin:null, dismissPin:true, entries:[], sv:{buckets:[],goals:[]} }; normalize(); save(); renderAll(); toast('Everything erased');
 };
 async function act(a) {
+  if (a === 'gon') return gdConnect();
+  if (a === 'gsync') return gdSyncNow();
+  if (a === 'goff') return gdOff();
   if (a === 'backup') return doBackup();
   if (a === 'pin') {
     if (S.pin) { const ok = await verifyPin('Enter current PIN'); if (!ok) return; }
@@ -760,6 +771,7 @@ let hiddenAt = 0;
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { hiddenAt = Date.now(); return; }
   setToday(); fetchFx();
+  if (S.gdrive && S.gdrive.on && S.gdrive.pending && tokOk()) gdPush();
   if (S.pin && hiddenAt && Date.now() - hiddenAt > 60000) lockNow();
 });
 
@@ -1257,6 +1269,95 @@ function openSpend(id) {
   };
 }
 
+/* ---------- Google Drive sync (hidden app folder, only this app can see it) ---------- */
+const GD_CLIENT = '';   // public OAuth client ID (not a secret); can also be pasted in Settings
+const GD_SCOPE = 'https://www.googleapis.com/auth/drive.appdata', GAPI = 'https://www.googleapis.com';
+const gdClient = () => (S.gdrive && S.gdrive.client) || GD_CLIENT;
+let gTok = null; try { gTok = JSON.parse(localStorage.getItem('maaser.gtok')); } catch (e) {}
+const tokOk = () => gTok && gTok.exp > Date.now() + 60000;
+let gisP = null, tc = null, gdCb = null, gdBusy = false, gdT;
+function loadGis() {
+  return gisP = gisP || new Promise((res, rej) => { if (window.google && google.accounts && google.accounts.oauth2) return res();
+    const s = document.createElement('script'); s.src = 'https://accounts.google.com/gsi/client'; s.async = true;
+    s.onload = () => res(); s.onerror = () => { gisP = null; rej(); }; document.head.appendChild(s); }).then(initTc);
+}
+function initTc() {
+  if (tc || !gdClient() || !(window.google && google.accounts && google.accounts.oauth2)) return;
+  tc = google.accounts.oauth2.initTokenClient({client_id: gdClient(), scope: GD_SCOPE,
+    callback: r => { if (r && r.access_token) { gTok = {t: r.access_token, exp: Date.now() + ((r.expires_in || 3600) - 60) * 1000}; try { localStorage.setItem('maaser.gtok', JSON.stringify(gTok)); } catch (e) {} }
+      const cb = gdCb; gdCb = null; if (cb) cb(!!(r && r.access_token)); },
+    error_callback: () => { const cb = gdCb; gdCb = null; if (cb) cb(false); }});
+}
+function getToken(prompt) {   // must be called straight from a tap when a sign-in window may be needed
+  return new Promise(res => { if (tokOk()) return res(true); initTc(); if (!tc) return res(false);
+    gdCb = res; tc.requestAccessToken({prompt: prompt || ''}); });
+}
+async function gapi(url, o = {}) {
+  const r = await fetch(url, {...o, headers: {...(o.headers || {}), Authorization: 'Bearer ' + gTok.t}});
+  if (r.status === 401) { gTok = null; localStorage.removeItem('maaser.gtok'); throw new Error('auth'); }
+  if (!r.ok) throw new Error('http ' + r.status); return r;
+}
+const gdList = async () => ((await (await gapi(GAPI + '/drive/v3/files?spaces=appDataFolder&pageSize=200&fields=files(id,name,modifiedTime)')).json()).files || []);
+async function gdWrite(name, json, files) {
+  const f = files.find(x => x.name === name);
+  if (f) return gapi(`${GAPI}/upload/drive/v3/files/${f.id}?uploadType=media`, {method: 'PATCH', headers: {'Content-Type': 'application/json'}, body: json});
+  const b = 'mb' + Date.now(), body = `--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify({name, parents: ['appDataFolder']})}\r\n--${b}\r\nContent-Type: application/json\r\n\r\n${json}\r\n--${b}--`;
+  files.push(await (await gapi(GAPI + '/upload/drive/v3/files?uploadType=multipart&fields=id,name', {method: 'POST', headers: {'Content-Type': 'multipart/related; boundary=' + b}, body})).json());
+}
+function gdMark(p) { S.gdrive.pending = p; if (!p) S.gdrive.last = Date.now(); saveLocal(); renderGd(); if ($('#v-home').classList.contains('on')) renderAll(); }
+async function gdPush() {
+  if (!S.gdrive || !S.gdrive.on || isEmptyState(S) || gdBusy) return;
+  if (!tokOk()) return gdMark(true);
+  gdBusy = true;
+  try {
+    const files = await gdList(), json = JSON.stringify(S);
+    await gdWrite('maaser.json', json, files); await gdWrite('maaser-' + todayISO() + '.json', json, files);
+    files.filter(f => /^maaser-\d{4}-/.test(f.name)).sort((a, b) => a.name.localeCompare(b.name)).slice(0, -30)
+      .forEach(f => gapi(GAPI + '/drive/v3/files/' + f.id, {method: 'DELETE'}).catch(() => {}));
+    gdBusy = false; gdMark(false);
+  } catch (e) { gdBusy = false; gdMark(true); }
+}
+const gdSchedule = () => { if (S.gdrive && S.gdrive.on) { clearTimeout(gdT); gdT = setTimeout(gdPush, 1500); } };
+async function gdSyncNow() {
+  if (!tc) { loadGis().catch(() => {}); return toast('Connecting to Google… tap again in a moment'); }
+  if (!(await getToken(''))) return toast("Couldn't sign in to Google");
+  await gdPush(); toast(S.gdrive.pending ? "Couldn't reach Google Drive" : 'Saved to Google Drive');
+}
+async function gdConnect() {
+  if (!gdClient()) {
+    const id = (prompt('Paste your Google client ID') || '').trim(); if (!id) return;
+    S.gdrive = Object.assign(S.gdrive || {}, {client: id}); tc = null; saveLocal(); loadGis().catch(() => toast("Couldn't load Google sign-in")); return toast('Saved. Tap Connect again');
+  }
+  if (!tc) { loadGis().catch(() => toast("Couldn't load Google sign-in")); return toast('Connecting to Google… tap again in a moment'); }
+  if (!(await getToken('consent'))) return toast("Couldn't sign in to Google");
+  S.gdrive = Object.assign(S.gdrive || {}, {on: true});
+  try {
+    const files = await gdList(), main = files.find(f => f.name === 'maaser.json');
+    if (main) {
+      const remote = JSON.parse(await (await gapi(`${GAPI}/drive/v3/files/${main.id}?alt=media`)).text());
+      const when = remote.savedAt ? new Date(remote.savedAt).toLocaleString('en-GB', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'}) : 'earlier';
+      if (!isEmptyState(remote) && (isEmptyState(S) || (remote.savedAt || 0) > (S.savedAt || 0))
+        && confirm(`Google Drive has your data from ${when}${isEmptyState(S) ? '' : ', newer than this phone'}. Load it onto this phone?`)) {
+        remote.gdrive = Object.assign({}, remote.gdrive, {on: true, client: gdClient(), pending: false, last: Date.now()});
+        localStorage.setItem(KEY, JSON.stringify(remote)); location.reload(); return;
+      }
+    }
+    await gdPush(); toast(S.gdrive.pending ? "Connected, but couldn't save yet" : 'Google Drive sync is on');
+  } catch (e) { gdMark(true); toast("Couldn't reach Google Drive"); }
+}
+function gdOff() {
+  if (!confirm('Stop syncing to Google Drive? Your copy there stays.')) return;
+  try { if (gTok && window.google) google.accounts.oauth2.revoke(gTok.t, () => {}); } catch (e) {}
+  gTok = null; localStorage.removeItem('maaser.gtok'); S.gdrive.on = false; S.gdrive.pending = false; saveLocal(); renderGd(); renderAll();
+}
+function renderGd() {
+  const el = $('#gdInfo'); if (!el) return; const g = S.gdrive || {};
+  const t = g.last ? new Date(g.last).toLocaleString('en-GB', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'}) : '';
+  el.textContent = !g.on ? 'Off. Turn on to keep a copy in a private folder of your Google Drive, saved on every change. Only this app can see it.'
+    : g.pending ? 'On. Some changes are waiting to be saved — tap Sync now.' : 'On. Last saved ' + (t || 'just now') + '. Keeps a daily copy for 30 days.';
+  $('#gdBtns').innerHTML = g.on ? '<button class="btn pri" data-act="gsync">Sync now</button><button class="btn" data-act="goff">Turn off</button>' : '<button class="btn pri" data-act="gon">Connect Google Drive</button>';
+}
+
 /* ---------- exchange rate ---------- */
 async function fetchFx(force) {
   if (!force && S.fx && S.fx.rate && Date.now() - S.fx.ts < 6 * 36e5) return true;
@@ -1307,6 +1408,7 @@ go(['home', 'savings', 'history', 'settings'].includes(S.ui.tab) ? S.ui.tab : 'h
 if (S.pin) lockNow();
 fetchFx();
 if (wasEmpty) offerSnapshot(); else snapPut(JSON.stringify(S));
+if (S.gdrive && S.gdrive.on) { loadGis().catch(() => {}); if (S.gdrive.pending && tokOk()) gdPush(); }
 window.__maaser = { totals, get state() { return S; } };
 })();
 </script>
