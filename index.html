@@ -208,7 +208,7 @@ ul.list{list-style:none;margin:0;padding:0;background:var(--card);border-radius:
       <div class="card mini pot rise" style="--d:1">
         <div class="label">Maaser fund</div>
         <div class="num" id="potNum" data-v="0">₪0.00</div>
-        <div class="sub">Set aside</div>
+        <div class="sub" id="potSub">Set aside</div>
       </div>
       <div class="card mini rise" style="--d:2">
         <div class="label">Last added</div>
@@ -458,7 +458,7 @@ const setToday = () => { const t = new Date().toLocaleDateString('en-GB', {weekd
 function renderHome() {
   const {owed, pot} = totals();
   setToday();
-  countTo($('#oweNum'), owed); countTo($('#potNum'), pot);
+  countTo($('#oweNum'), owed); countTo($('#potNum'), pot); $('#potSub').textContent = mfWhere() || 'Set aside';
   const hero = $('#hero');
   hero.classList.toggle('ahead', owed < 0);
   $('#oweLabel').textContent = owed > 0 ? 'You still owe' : owed < 0 ? "You're ahead by" : 'All settled';
@@ -542,6 +542,7 @@ document.addEventListener('click', e => {
   const mvb = e.target.closest('[data-mv]'); if (mvb) return moveGoal(mvb.dataset.gid, mvb.dataset.mv);
   const a2 = e.target.closest('[data-a2]'); if (a2) return goalsAct(a2.dataset.a2);
   const bk = e.target.closest('[data-bk]'); if (bk) return openBucket(bk.dataset.bk);
+  if (e.target.closest('[data-mf]')) return openMf();
   const spb = e.target.closest('[data-spend]'); if (spb) return openSpend(spb.dataset.spend);
   const gl = e.target.closest('[data-gl]'); if (gl) return openGoal(gl.dataset.gl);
   const r = e.target.closest('.row[data-id]'); if (r) return openSheet(S.entries.find(x => x.id === r.dataset.id));
@@ -785,22 +786,23 @@ const ICON_LCK = svg('<rect x="5" y="11" width="14" height="9" rx="2.5"/><path d
 let svView = (S.ui && S.ui.sv) || 'buckets';
 
 /* goals funded with "all of a bucket" take whatever the bucket holds beyond fixed amounts; resolved here */
+const mfRes = id => (S.mf && S.mf.bucket === id && S.sv.buckets.some(b => b.id === id)) ? Math.max(0, totals().pot) : 0;   // maaser money kept inside this bucket
 function resolveAll(excludeGoal) {
   const bm = bucketMap(), G = S.sv.goals.filter(g => g.id !== excludeGoal), fixed = {}, nAll = {};
   G.forEach(g => g.alloc.forEach(a => { if (a.all) nAll[a.bucket] = (nAll[a.bucket] || 0) + 1; else fixed[a.bucket] = (fixed[a.bucket] || 0) + a.amt; }));
   return G.map(g => ({...g, alloc: g.alloc.map(a => {
     if (!a.all) return a; const b = bm[a.bucket];
-    return {bucket: a.bucket, all: true, amt: b ? Math.round(Math.max(0, b.bal - (fixed[a.bucket] || 0)) / nAll[a.bucket]) : 0};
+    return {bucket: a.bucket, all: true, amt: b ? Math.round(Math.max(0, b.bal - mfRes(b.id) - (fixed[a.bucket] || 0)) / nAll[a.bucket]) : 0};
   })}));
 }
 function svCalc(excludeGoal) {
   const B = S.sv.buckets, G = resolveAll(excludeGoal), asg = {};
   G.forEach(g => g.alloc.forEach(a => asg[a.bucket] = (asg[a.bucket] || 0) + a.amt));
-  const info = B.map(b => { const a = asg[b.id] || 0; return {b, reserve: 0, asg: a, spare: b.bal - a}; });
+  const info = B.map(b => { const a = asg[b.id] || 0, r = mfRes(b.id); return {b, reserve: r, asg: a, spare: b.bal - r - a}; });
   const sum = (f, pred) => info.filter(pred).reduce((t, i) => t + f(i), 0);
   const lq = i => !i.b.locked, lk = i => i.b.locked;
   return {info, byId: Object.fromEntries(info.map(i => [i.b.id, i])),
-    all: sum(i => i.b.bal, () => true), liquid: sum(i => i.b.bal, lq), locked: sum(i => i.b.bal, lk),
+    all: sum(i => i.b.bal - i.reserve, () => true), liquid: sum(i => i.b.bal - i.reserve, lq), locked: sum(i => i.b.bal - i.reserve, lk),
     spareL: sum(i => i.spare, lq), spareK: sum(i => i.spare, lk),
     over: info.filter(i => i.spare < 0)};
 }
@@ -867,16 +869,16 @@ function renderSavings() {
 function bucketRow(i, n) {
   const b = i.b, sp = i.spare;
   return `<li class="row" data-bk="${b.id}" style="--i:${n}"><div class="ic ${b.locked ? 'neu' : 'down'}">${b.locked ? ICON_LCK : ICON_LIQ}</div>
-    <div class="rt"><div class="rn">${esc(b.name)}</div><div class="rs">${b.espp ? 'ESPP · ' + (b.unlock ? 'buys ' + fmtDate(b.unlock) : 'set a purchase date') + (b.bal > 0 ? ' · ~' + fmt(esppCalc(b).net) + ' after tax' : '') : (b.type ? esc(b.type) + ' · ' : '') + (b.locked ? 'Locked' + (b.unlock ? ' until ' + fmtDate(b.unlock) : '') : 'Liquid') + (b.ret ? ' · ' + b.ret + '%/yr' : '') + (b.taxed === false ? ' · tax-free' : '')}</div></div>
+    <div class="rt"><div class="rn">${esc(b.name)}</div><div class="rs">${b.espp ? 'ESPP · ' + (b.unlock ? 'buys ' + fmtDate(b.unlock) : 'set a purchase date') + (b.bal > 0 ? ' · ~' + fmt(esppCalc(b).net) + ' after tax' : '') : (b.type ? esc(b.type) + ' · ' : '') + (b.locked ? 'Locked' + (b.unlock ? ' until ' + fmtDate(b.unlock) : '') : 'Liquid') + (b.ret ? ' · ' + b.ret + '%/yr' : '') + (b.taxed === false ? ' · tax-free' : '')}</div>${i.reserve ? `<div class="rs">incl. ${fmt(i.reserve)} maaser fund</div>` : ''}</div>
     <div class="rrr"><div class="ra">${fmt(b.bal)}</div><div class="rs2 ${sp < 0 ? 'bad' : ''}">${sp < 0 ? 'over by ' + fmt(-sp) : fmt(sp) + ' spare'}</div></div></li>`;
 }
 function bucketsHTML(c) {
   if (!c.info.length) return '<ul class="list" style="margin-top:12px"><li class="empty">No buckets yet. Tap + to add an account or fund.</li></ul>';
   const grp = (title, pred, dot) => { const g = c.info.filter(pred).sort((a, b) => b.b.bal - a.b.bal); if (!g.length) return '';
-    return `<div class="subh"><span>${title}</span><span>${fmt(g.reduce((t, i) => t + i.b.bal, 0))}</span></div><ul class="list">${g.map((i, n) => bucketRow(i, n)).join('')}</ul>`; };
+    return `<div class="subh"><span>${title}</span><span>${fmt(g.reduce((t, i) => t + i.b.bal - i.reserve, 0))}</span></div><ul class="list">${g.map((i, n) => bucketRow(i, n)).join('')}</ul>`; };
   const mf = totals().pot;
-  const fund = `<div class="subh"><span>Maaser fund</span><span>${fmt(mf)}</span></div><ul class="list"><li class="row" data-go="home"><div class="ic" style="background:rgba(143,185,214,.2);color:#5B8DB3">${ICON_LIQ}</div>
-    <div class="rt"><div class="rn">Maaser fund</div><div class="rs">Updates from the Maaser tab · not for goals</div></div><div class="rrr"><div class="ra">${sfmt(mf)}</div></div></li></ul>`;
+  const fund = `<div class="subh"><span>Maaser fund</span><span>${fmt(mf)}</span></div><ul class="list"><li class="row" data-mf="1"><div class="ic" style="background:rgba(143,185,214,.2);color:#5B8DB3">${ICON_LIQ}</div>
+    <div class="rt"><div class="rn">Maaser fund</div><div class="rs">${mfWhere() ? esc(mfWhere()) + ' · ' : ''}not for goals</div></div><div class="rrr"><div class="ra">${sfmt(mf)}</div></div></li></ul>`;
   return grp('Liquid', i => !i.b.locked) + grp('Locked', i => i.b.locked) + fund;
 }
 let reorder = false;
@@ -1215,6 +1217,24 @@ function saveGoal() {
   const f = {name, target, date: $('#glDate').value, alloc};
   if (GD.id) Object.assign(S.sv.goals.find(x => x.id === GD.id), f); else S.sv.goals.push({id: uid(), ...f});
   save(); closeModal(); renderAll(); svView = 'goals'; renderSavings(); toast('Saved goal ' + name);
+}
+
+/* ---- where the maaser fund is kept ---- */
+function mfWhere() { const m = S.mf || {}, b = m.bucket && S.sv.buckets.find(x => x.id === m.bucket); return b ? 'Inside ' + b.name : (m.where || ''); }
+function openMf() {
+  const m = S.mf || {}, B = S.sv.buckets, pot = totals().pot;
+  openModal(`
+    <h3>Maaser fund</h3>
+    <div class="note" style="margin:-4px 2px 4px"><b>${fmt(pot)}</b> set aside. The amount updates from your Maaser tab entries.</div>
+    <div class="fld"><label>Where is it kept?</label><input id="mfWhere" autocomplete="off" placeholder="e.g. Bank Hapoalim money market" value="${esc(m.where || '')}"></div>
+    <div class="fld"><label>Is it part of one of your buckets' balance?</label>
+      <select id="mfBk" class="in" style="width:100%;padding:13px 14px;border-radius:14px;border:1.5px solid var(--line);background:var(--card);appearance:none;-webkit-appearance:none">
+        <option value="">No, it's a separate account</option>${B.map(b => `<option value="${b.id}" ${b.id === m.bucket ? 'selected' : ''}>Yes, inside ${esc(b.name)}</option>`).join('')}</select></div>
+    <div class="note" style="margin:8px 2px 0">If it's inside a bucket, that bucket's spare money leaves it out and your total doesn't count it twice.</div>
+    <button class="save" id="mfSave">Save</button>
+    <button class="btn" id="mfGo" style="margin-top:10px;width:100%">Open Maaser tab</button>`);
+  $('#mfSave').onclick = () => { S.mf = {where: $('#mfWhere').value.trim(), bucket: $('#mfBk').value}; save(); closeModal(); renderAll(); toast('Saved'); };
+  $('#mfGo').onclick = () => { closeModal(); go('home'); };
 }
 
 /* ---- spend from a goal ---- */
