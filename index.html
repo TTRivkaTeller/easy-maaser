@@ -157,7 +157,7 @@ ul.list{list-style:none;margin:0;padding:0;background:var(--card);border-radius:
 .pill.liq{background:var(--sage-soft);color:var(--sage)} .pill.lck{background:var(--stone);color:var(--mute)}
 .split{display:flex;height:9px;border-radius:99px;overflow:hidden;background:var(--stone);margin:16px 0 14px;gap:2px}
 .split i{display:block;height:100%;width:0;transition:width .9s var(--ease)}
-#barL{background:linear-gradient(90deg,#6FCBAE,var(--sage))} #barK{background:#A9B8B3}
+#barL{background:linear-gradient(90deg,#6FCBAE,var(--sage))} #barK{background:#A9B8B3} #barM{background:#8FB9D6}
 .stats{display:grid;grid-template-columns:1fr 1fr;gap:12px}.stats3{grid-template-columns:1fr 1fr 1fr;gap:8px}
 .stat .label{font-size:13px;display:flex;align-items:center}
 .stat .num{font-size:20px;font-weight:630;letter-spacing:-.02em;margin-top:3px;font-variant-numeric:tabular-nums}
@@ -226,10 +226,11 @@ ul.list{list-style:none;margin:0;padding:0;background:var(--card);border-radius:
     <div class="card rise" id="svTotal" style="background:linear-gradient(150deg,var(--sage-soft),var(--card) 62%)">
       <div class="label">Total savings</div>
       <div class="big" id="svTotNum" data-v="0">₪0.00</div>
-      <div class="split"><i id="barL"></i><i id="barK"></i></div>
-      <div class="stats">
+      <div class="split"><i id="barL"></i><i id="barK"></i><i id="barM"></i></div>
+      <div class="stats stats3">
         <div class="stat"><div class="label"><span class="dotk" style="background:var(--sage)"></span>Liquid</div><div class="num" id="svLiq">₪0.00</div></div>
         <div class="stat"><div class="label"><span class="dotk" style="background:#A9B8B3"></span>Locked</div><div class="num" id="svLck">₪0.00</div></div>
+        <div class="stat"><div class="label"><span class="dotk" style="background:#8FB9D6"></span>Maaser fund</div><div class="num" id="svMf">₪0.00</div></div>
       </div>
     </div>
     <div class="card rise" style="--d:1;margin-top:12px">
@@ -851,11 +852,11 @@ function fundCalc(target, date, allocs, byBucket) {
 const bucketMap = () => Object.fromEntries(S.sv.buckets.map(b => [b.id, b]));
 
 function renderSavings() {
-  const c = svCalc(), B = S.sv.buckets;
-  countTo($('#svTotNum'), c.all);
-  $('#svLiq').textContent = sfmt(c.liquid); $('#svLck').textContent = sfmt(c.locked);
-  $('#barL').style.width = (c.all > 0 ? Math.max(0, c.liquid / c.all * 100) : 0) + '%';
-  $('#barK').style.width = (c.all > 0 ? Math.max(0, c.locked / c.all * 100) : 0) + '%';
+  const c = svCalc(), B = S.sv.buckets, mf = totals().pot, all = c.all + mf;
+  countTo($('#svTotNum'), all);
+  $('#svLiq').textContent = sfmt(c.liquid); $('#svLck').textContent = sfmt(c.locked); $('#svMf').textContent = sfmt(mf);
+  const w = v => (all > 0 ? Math.max(0, v / all * 100) : 0) + '%';
+  $('#barL').style.width = w(c.liquid); $('#barK').style.width = w(c.locked); $('#barM').style.width = w(mf);
   setToday();
   // spare
   $('#spL').textContent = sfmt(c.spareL); $('#spK').textContent = sfmt(c.spareK); $('#spT').textContent = sfmt(c.spareL + c.spareK);
@@ -873,7 +874,10 @@ function bucketsHTML(c) {
   if (!c.info.length) return '<ul class="list" style="margin-top:12px"><li class="empty">No buckets yet. Tap + to add an account or fund.</li></ul>';
   const grp = (title, pred, dot) => { const g = c.info.filter(pred).sort((a, b) => b.b.bal - a.b.bal); if (!g.length) return '';
     return `<div class="subh"><span>${title}</span><span>${fmt(g.reduce((t, i) => t + i.b.bal, 0))}</span></div><ul class="list">${g.map((i, n) => bucketRow(i, n)).join('')}</ul>`; };
-  return grp('Liquid', i => !i.b.locked) + grp('Locked', i => i.b.locked);
+  const mf = totals().pot;
+  const fund = `<div class="subh"><span>Maaser fund</span><span>${fmt(mf)}</span></div><ul class="list"><li class="row" data-go="home"><div class="ic" style="background:rgba(143,185,214,.2);color:#5B8DB3">${ICON_LIQ}</div>
+    <div class="rt"><div class="rn">Maaser fund</div><div class="rs">Updates from the Maaser tab · not for goals</div></div><div class="rrr"><div class="ra">${sfmt(mf)}</div></div></li></ul>`;
+  return grp('Liquid', i => !i.b.locked) + grp('Locked', i => i.b.locked) + fund;
 }
 let reorder = false;
 function goalsAct(a) {
